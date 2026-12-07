@@ -4,7 +4,7 @@ from pathlib import Path
 from .extract import extract_file, SUPPORTED
 from .export import export_result
 from .inputs import collect_files
-from .support import support_report
+from .support import absolute_path, support_report
 
 
 def main():
@@ -17,13 +17,13 @@ def main():
     parser.add_argument("--reviewer", default="", help="开发评审的评审人，默认留空")
     parser.add_argument("--no-ocr", action="store_true", help="保留截图但不执行离线 OCR")
     parser.add_argument("--ocr-backend", choices=["windows", "rapidocr"], default="windows", help="离线截图识别引擎")
-    parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取排版页码")
+    parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取普通 Word 批注的排版页码")
     parser.add_argument("--content-mode", choices=["both", "text", "images"], default="both", help="导出已识别文字与截图 / 仅文字 / 仅截图；不影响评审意见正文")
     args = parser.parse_args()
     if not args.diagnostics_only and args.output is None:
         parser.error("导出需要指定 -o / --output。")
     failed = False
-    output = args.output.resolve() if args.output else None
+    output = absolute_path(args.output) if args.output else None
     files, skipped = collect_files(args.files, output=output)
     if args.diagnostics_only:
         results = [extract_file(path, developer=args.developer_word, reference=args.reference,
@@ -34,7 +34,10 @@ def main():
         return 0 if results and not any(result.error for result in results) and not skipped else 1
     for path, reason in skipped:
         print(f"跳过：{path} — {reason}")
-        if not path.is_file() or path.suffix.lower() not in SUPPORTED:
+        try:
+            if not path.is_file() or path.suffix.lower() not in SUPPORTED:
+                failed = True
+        except OSError:
             failed = True
     for path in files:
         result = extract_file(path, developer=args.developer_word, reference=args.reference,

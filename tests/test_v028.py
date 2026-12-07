@@ -115,7 +115,7 @@ def test_legacy_doc_conversion_never_changes_original(tmp_path, monkeypatch):
     source = tmp_path / "old.doc"
     source.write_bytes(b"synthetic legacy fixture, conversion mocked")
     before = source.read_bytes()
-    monkeypatch.setattr("commentextract.word_layout.read_layout", lambda path, convert=False: ([], converted))
+    monkeypatch.setattr("commentextract.word_layout.read_layout", lambda *args, **kwargs: ([], converted, []))
     result = extract_file(source)
     assert not result.error and result.comment_count == 2
     assert result.source == source
@@ -138,7 +138,6 @@ def test_page_failure_and_missing_original_keep_comments(tmp_path, monkeypatch):
     from .test_developer_word import make_review
     developer = extract_file(make_review(tmp_path / "review.docx"), developer=True, ocr=False, word_pages=True)
     assert not developer.error and len(developer.issues) == 3
-    assert any("不会把评审文件的页码" in warning for warning in developer.warnings)
 
 
 def test_progress_emits_intermediate_stages(tmp_path):
@@ -206,7 +205,7 @@ def test_visible_page_does_not_hide_all_reference_matches(tmp_path, monkeypatch)
     result = extract_file(path, developer=True, reference=reference)
     assert not result.error
     location = result.issues[0].root.location
-    assert "页码未获取" in location
+    assert "页码" not in location
     assert "6.1 安装校验" in location and "8.2 升级校验" in location
 
 
@@ -229,47 +228,20 @@ def test_multiple_screenshots_use_body_locations_not_toc(tmp_path, monkeypatch):
         images[0].ocr_text = '5.1 FastCheck板卡 72\n' + body
         images[1].ocr_text = caption
     monkeypatch.setattr('commentextract.ocr.recognize_images', recognize)
-    layout = [dict(text='5.1 FastCheck板卡 72',heading='安全注意事项',page=2),
-              dict(text='5.1 FastCheck板卡',heading='5.1 FastCheck板卡',page=67),
-              dict(text=body,heading='5.1 FastCheck板卡',page=67),
-              dict(text=caption,heading='5.1 FastCheck板卡',page=132)]
-    monkeypatch.setattr('commentextract.word_layout.read_layout', lambda *a, **k: (layout, None))
+    def unexpected_layout(*args, **kwargs):
+        raise AssertionError('开发评审截图定位无需 Word 排版')
+    monkeypatch.setattr('commentextract.word_layout.read_layout', unexpected_layout)
     result = extract_file(make_review(tmp_path / 'review.docx'), developer=True, reference=reference, word_pages=True)
     assert not result.error
     location = result.issues[0].root.location
-    assert '5.1 FastCheck板卡（第 67 页）' in location
-    assert '图7-81 快速检测界面（第 132 页）' in location
+    assert location.splitlines() == ['5.1 FastCheck板卡', '5.1 FastCheck板卡 · 图7-81 快速检测界面']
     assert '安全注意事项' not in location and '搜索' not in location
     assert '第 2 页' not in location
 
 
-def test_reused_text_lists_each_real_section_and_page():
-    from commentextract.word_layout import developer_pages
-    phrase = '安装前请校验软件包的MD5值。'
-    anchors = [dict(paragraph=phrase, title='6.1 安装校验', approximate=False),
-               dict(paragraph=phrase, title='8.2 升级校验', approximate=False)]
-    layout = [dict(text=phrase,heading='6.1 安装校验',page=5),
-              dict(text=phrase,heading='8.2 升级校验',page=12),
-              dict(text=phrase,heading='目录',page=1)]
-    result = developer_pages(anchors, layout).splitlines()
-    assert result == ['6.1 安装校验（第 5 页）', '8.2 升级校验（第 12 页）']
-    assert '页码未获取' in developer_pages(anchors, [])
-
-
-def test_page_missing_is_not_repeated_and_unknown_location_is_not_given_a_page():
-    from commentextract.word_layout import developer_pages, add_pages
-    anchors = [dict(paragraph='第一段完整正文内容', title='第一章', approximate=False),
-               dict(paragraph='第二段完整正文内容', title='第二章', approximate=False)]
-    result = developer_pages(anchors, [])
-    assert result.count('页码未获取') == 1
+def test_unknown_standard_location_is_not_given_a_page():
+    from commentextract.word_layout import add_pages
     assert add_pages('位置未确定 · 评审第 1 条', '无关的正文内容', []) == '位置未确定 · 评审第 1 条'
-
-
-def test_unique_exact_body_can_get_page_without_word_heading_style():
-    from commentextract.word_layout import developer_pages
-    anchors = [dict(paragraph='请检查接口连接并记录测试结果', title='5.1 接口检查', approximate=False)]
-    layout = [dict(text='请检查接口连接并记录测试结果', heading='', page=7)]
-    assert developer_pages(anchors, layout) == '5.1 接口检查（第 7 页）'
 
 
 def test_excel_location_column_is_compact_and_legacy_exports_are_skipped(tmp_path):

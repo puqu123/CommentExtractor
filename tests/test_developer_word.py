@@ -57,7 +57,7 @@ def test_numbered_review_images_continuation_and_reference(tmp_path, monkeypatch
     assert len(result.issues) == 3
     first, second, third = [i.root for i in result.issues]
     assert first.author == "开发甲"
-    assert "第 12 页" in first.location and "截图识别" in first.location
+    assert first.location == "3.2 接口设计"
     assert "补充意见" in first.text
     assert len(first.screenshots) == 2
     assert "匹配到的原文" in first.context
@@ -125,8 +125,8 @@ def test_no_number_is_explicit_failure_and_ambiguous_reference_not_guessed(tmp_p
     location, context = match_reference(paragraph, [(paragraph, "第一章", None), (paragraph, "第二章", None)])
     assert "第一章" in location and "第二章" in location and len(location.splitlines()) == 2
     assert context == ""
-    assert explicit_location("第 1 2 页") == "第 12 页"
-    assert explicit_location("Page 1 2\n3.2 接口设计") == "第 12 页"
+    assert explicit_location("第 1 2 页") == ""
+    assert explicit_location("Page 1 2\n3.2 接口设计") == "截图识别：3.2 接口设计（待核对）"
     assert explicit_location("3 ． 2 接 口 设 计") == "截图识别：3.2 接口设计（待核对）"
 
 
@@ -145,7 +145,7 @@ def test_reference_heading_and_searchable_paragraph_without_fabricated_page(tmp_
     assert not result.error
     assert "4.1 处理规则" in result.issues[0].root.location
     assert "搜索" not in result.issues[0].root.location
-    assert "页码未获取" in result.issues[0].root.location
+    assert "页码" not in result.issues[0].root.location
 
 
 def test_standard_word_uses_heading_and_quote_not_paragraph_number(tmp_path):
@@ -183,3 +183,29 @@ def test_developer_ui_import_and_readonly_screenshot_viewer(tmp_path, monkeypatc
     assert len(list(Path(reader.screenshot_temp.path()).glob("*.png"))) == 2
     reader.close()
     window.close()
+
+
+def test_table_cell_and_figure_number_resolve_to_original_captions(tmp_path, monkeypatch):
+    original = Document()
+    original.add_heading("3.2 参数配置", level=1)
+    original.add_paragraph("表 3-1 接口参数")
+    table = original.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "最大并发连接数量由管理员配置"
+    original.add_paragraph("图 3-2 系统架构")
+    original.add_paragraph("图 3-21 系统架构详情")
+    reference = tmp_path / "manual.docx"
+    original.save(reference)
+
+    def recognize(images, warnings):
+        images[0].ocr_text = "3.2 参数配置\n最大并发连接数量由管理员配置"
+        images[1].ocr_text = "图 3 — 2"
+        images[2].ocr_text = "Page 8"
+
+    monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
+    result = extract_file(make_review(tmp_path / "review.docx"), developer=True, reference=reference)
+    assert not result.error
+    assert result.issues[0].root.location.splitlines() == [
+        "3.2 参数配置 · 表 3-1 接口参数",
+        "3.2 参数配置 · 图 3-2 系统架构",
+    ]
+    assert result.issues[1].root.location == "位置未确定（见截图）"

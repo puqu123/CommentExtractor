@@ -18,12 +18,10 @@ def is_toc_paragraph(paragraph):
     """Exclude Word-generated directory entries, not ordinary cross-references."""
     styles = elements(paragraph, "pStyle")
     style = attr(styles[0], "val") if styles else ""
-    if re.fullmatch(r"(?:toc|目录)\s*[1-9]", style, re.I):
-        return True
-    return False
+    return bool(re.fullmatch(r"(?:toc|目录)\s*[1-9]|table\s*of\s*figures|图表目录", style, re.I))
 
 
-def paragraph_records(package, document, warnings=None):
+def paragraph_records(package, document, warnings=None, *, skip_toc=False):
     styles = {}
     if "word/styles.xml" in package.names:
         try:
@@ -54,6 +52,8 @@ def paragraph_records(package, document, warnings=None):
     headings = []
     records = []
     for paragraph in elements(document, "p"):
+        if skip_toc and is_toc_paragraph(paragraph):
+            continue
         value = text(paragraph)
         props = next((p for p in paragraph if local(p.tag) == "pPr"), None)
         level = None

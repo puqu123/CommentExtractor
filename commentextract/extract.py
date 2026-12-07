@@ -3,13 +3,13 @@ from contextlib import ExitStack
 import tempfile
 
 from .models import Extraction, group_comments
-from .support import Collector, exception_details
+from .support import Collector, absolute_path, exception_details
 
 SUPPORTED = {".doc", ".docx", ".xlsx", ".pptx"}
 
 
 def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True, progress=None, word_pages=False, ocr_backend="windows", ai=False) -> Extraction:
-    source = Path(path).resolve()
+    source = absolute_path(path)
     result = Extraction(source)
     diagnostic = Collector(source, "developer_word" if developer else "standard")
     from .progress import callback, stage
@@ -21,8 +21,6 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
         read_path = source
         layout = []
         word_comments = []
-        reference_layout = []
-        reference_read = reference
         if suffix == ".doc":
             from .word_layout import read_layout
             stage(10, "通过 Microsoft Word 转换旧格式副本")
@@ -38,7 +36,7 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
             folder = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="CommentExtractor-doc-")))
             read_path = folder / "converted.docx"
             read_path.write_bytes(converted)
-            diagnostic.source = read_path.resolve()  # The converted package is still the source, not a reference manual.
+            diagnostic.source = absolute_path(read_path)  # The converted package is still the source, not a reference manual.
             suffix = ".docx"
         if suffix not in SUPPORTED:
             raise ValueError("支持 .doc、.docx、.xlsx、.pptx；.doc 依赖 Microsoft Word，.xls/.ppt 请先另存为新格式。PDF 已移出需求范围。")
@@ -52,7 +50,7 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
                     from .word_layout import read_layout
                     stage(20, "通过 Microsoft Word 转换原手册副本")
                     try:
-                        reference_layout, converted_reference = read_layout(reference, convert=True)
+                        _, converted_reference = read_layout(reference, convert=True, convert_only=True)
                         folder = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="CommentExtractor-manual-")))
                         reference_read = folder / "manual.docx"
                         reference_read.write_bytes(converted_reference)
@@ -73,57 +71,23 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
         result.issues = group_comments(comments, result.warnings)
         for issue in result.issues:
             issue.source = source
-        if word_pages and result.issues and developer and not reference:
-            diagnostic.word_layout = {"status": "no_reference"}
-            result.warnings.append("未提供原手册，未读取排版页码；不会把评审文件的页码当成原手册页码。")
-        elif word_pages and result.issues and suffix == ".docx":
-            from .word_layout import read_layout, add_pages, developer_pages
+        if word_pages and result.issues and suffix == ".docx" and not developer:
+            from .word_layout import read_layout, add_pages
             stage(90, "通过 Microsoft Word 读取排版页码")
             try:
-                if developer:
-                    # Use the same manual copy whose OOXML paragraphs were
-                    # matched to screenshots. For legacy .doc manuals, the
-                    # converted DOCX layout was already captured in the same
-                    # Word session; reopening the original .doc can shift the
-                    # paragraph sequence and discard page matches.
-                    if not layout:
-                        layout = reference_layout
-                    if not layout:
-                        layout, _ = read_layout(reference_read if reference_read else source)
-                elif not layout:
+                if not layout:
                     layout, _, read_comments = read_layout(source, include_comments=True)
                     if read_comments:
                         word_comments = read_comments
-                if not developer and word_comments:
+                if word_comments:
                     from .word_layout import apply_word_comment_positions
                     ordinary_comments = [comment for issue in result.issues
                                          for comment in [issue.root] + issue.replies]
                     apply_word_comment_positions(ordinary_comments, word_comments)
-                if developer:
-                    page_stats = {"anchors": 0, "matched": 0, "with_page": 0}
-                    for issue in result.issues:
-                        if issue.root.location_anchors:
-                            current = {}
-                            issue.root.location = developer_pages(issue.root.location_anchors, layout, current)
-                            for key in page_stats:
-                                page_stats[key] += current.get(key, 0)
-                    diagnostic.word_layout = {
-                        "status": "ok",
-                        "layout_rows": len(layout),
-                        "layout_pages": sum(1 for item in layout if int(item.get("page", 0) or 0) > 0),
-                        **page_stats,
-                    }
                 for issue in result.issues:
-                    if not developer:
-                        issue.root.location = add_pages(issue.root.location, issue.root.context, layout)
+                    issue.root.location = add_pages(issue.root.location, issue.root.context, layout)
             except (RuntimeError, OSError) as exc:
                 result.warnings.append(str(exc) + " 已保留提取内容及标题定位。")
-                if developer:
-                    diagnostic.word_layout = {"status": "failed"}
-                if developer:
-                    for issue in result.issues:
-                        if issue.root.location_anchors:
-                            issue.root.location = developer_pages(issue.root.location_anchors, [])
         result.warnings = list(dict.fromkeys(result.warnings))
     except Exception as exc:
         diagnostic.error = exception_details(exc)

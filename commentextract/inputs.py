@@ -1,8 +1,7 @@
 """Collect inputs with an explanation for every skipped file."""
-from pathlib import Path
-
 from .extract import SUPPORTED
 from .models import HEADERS
+from .support import absolute_path
 from .ooxml import Package, elements, text
 
 
@@ -35,21 +34,26 @@ def is_export(path):
 
 def collect_files(paths, existing=(), output=None):
     files, skipped = [], []
-    seen = {Path(p).resolve() for p in existing}
+    seen = {absolute_path(p) for p in existing}
+    output = absolute_path(output) if output else None
     for value in paths:
-        path = Path(value).resolve()
-        directory = path.is_dir()
+        path = absolute_path(value)
         try:
+            directory = path.is_dir()
             candidates = sorted(p for p in path.rglob("*") if p.is_file()) if directory else [path]
         except OSError as exc:
             skipped.append((path, f"无法读取目录：{exc}"))
             continue
         for candidate in candidates:
-            candidate = candidate.resolve()
+            candidate = absolute_path(candidate)
             if directory and candidate.suffix.lower() not in SUPPORTED:
                 continue
             reason = ""
-            if not candidate.is_file():
+            try:
+                readable_file = candidate.is_file()
+            except OSError:
+                readable_file = False
+            if not readable_file:
                 reason = "文件不存在或不可读取"
             elif candidate.suffix.lower() not in SUPPORTED:
                 reason = "不支持的格式；仅支持 .docx、.xlsx、.pptx"
@@ -57,7 +61,7 @@ def collect_files(paths, existing=(), output=None):
                 reason = "Office 临时文件"
             elif candidate in seen:
                 reason = "已在列表中或本次重复选择"
-            elif output and Path(output).resolve() in candidate.parents:
+            elif output and output in candidate.parents:
                 reason = "位于输出目录内"
             elif is_export(candidate):
                 reason = "本工具生成的导出表"

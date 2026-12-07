@@ -156,12 +156,21 @@ class Collector:
             _collector.reset(self.token)
 
 
+def absolute_path(path):
+    path = Path(path)
+    try:
+        return path.resolve()
+    except OSError:
+        # Windows can reject canonicalization while the file is still readable.
+        return path.absolute()
+
+
 def note_package(package, path):
     collector = _collector.get()
     if collector is not None:
         package._support_index = len(collector.packages)
         collector.packages[package._support_index] = {
-            "role": "source" if Path(path).resolve() == collector.source else "reference",
+            "role": "source" if absolute_path(path) == collector.source else "reference",
             "entries": len(package.names), "xml_parts": sum(n.endswith(".xml") for n in package.names)}
 
 

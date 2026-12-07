@@ -116,10 +116,29 @@ def test_six_inputs_one_corrupt_reports_exact_missing_file(tmp_path, notices, mo
     window.close()
 
 
+def test_batch_keeps_readable_files_when_path_resolution_is_denied(tmp_path, monkeypatch):
+    from commentextract.cli import main
+
+    first = make_word(tmp_path / "one.docx")
+    second = make_word(tmp_path / "two.docx")
+    resolve = Path.resolve
+
+    def deny_canonicalization(path, *args, **kwargs):
+        if path == first:
+            raise PermissionError("Windows denied path canonicalization")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", deny_canonicalization)
+    output = tmp_path / "exports"
+    monkeypatch.setattr("sys.argv", ["CommentExtractor", str(first), str(second), "-o", str(output)])
+    assert main() == 0
+    assert len(list(output.glob("*.xlsx"))) == 2
+
+
 def test_twelve_same_stem_inputs_have_twelve_outputs(tmp_path, notices, monkeypatch):
     # This test covers batch naming, not Word pagination. Real Word startup for
     # twelve synthetic files exceeds the GUI test's short worker deadline.
-    monkeypatch.setattr("commentextract.word_layout.read_layout", lambda *args, **kwargs: ([], None))
+    monkeypatch.setattr("commentextract.word_layout.read_layout", lambda *args, **kwargs: ([], None, []))
     files = []
     for index in range(12):
         directory = tmp_path / str(index)

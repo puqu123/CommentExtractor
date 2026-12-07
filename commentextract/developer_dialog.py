@@ -74,7 +74,7 @@ class DeveloperImportDialog(QDialog):
         self.reference_edit.setObjectName("developerReference")
         self.reference_edit.setReadOnly(True)
         self.reference_edit.setPlaceholderText("原手册 Word · 用于定位，可选")
-        self.reference_edit.setToolTip("选择被评审的原手册，帮助定位原文和页码。")
+        self.reference_edit.setToolTip("选择被评审的原手册，帮助定位章节、图注和表注。")
         self.reference_button = QPushButton("选择原手册")
         self.reference_button.clicked.connect(self.select_reference)
         self.clear_reference_button = QPushButton("清除")

@@ -1,4 +1,4 @@
-param([string]$InputFile, [string]$OutputFile, [string]$ConvertedFile, [switch]$IncludeComments)
+param([string]$InputFile, [string]$OutputFile, [string]$ConvertedFile, [switch]$IncludeComments, [switch]$ConvertOnly)
 $ErrorActionPreference = 'Stop'
 $word = $null
 $document = $null
@@ -14,6 +14,10 @@ try {
     $stage = 'CONVERT'
     if ($ConvertedFile) {
         $document.SaveAs2($ConvertedFile, 16)
+        if ($ConvertOnly) {
+            [IO.File]::WriteAllText($OutputFile, '{"paragraphs":[],"comments":[]}')
+            return
+        }
     }
     $stage = 'LAYOUT'
     $document.Repaginate()

@@ -31,7 +31,6 @@ class Comment:
     context: str = ""
     screenshots: List[Screenshot] = field(default_factory=list)
     export_mode: str = "both"
-    location_anchors: list = field(default_factory=list)
 
 
 @dataclass
