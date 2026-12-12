@@ -1,18 +1,20 @@
 """Explicit opt-in extraction of numbered review prose and its screenshots."""
 from pathlib import Path
+from collections import defaultdict
+from hashlib import sha256
 import re
 import unicodedata
 from difflib import SequenceMatcher
 
 from .models import Comment, Screenshot, IMAGE_EXTENSIONS
 from .ooxml import Package, attr, elements, local, text
-from .word_locations import excerpt, paragraph_records, is_toc_paragraph
+from .word_locations import excerpt, paragraph_records
 
 NUMBER = re.compile(r"^\s*(?:\d{1,3}[、．.](?!\d)|[（(]\d{1,3}[）)]|\d{1,3}[）)])\s*(.*)", re.S)
 PAGE = re.compile(r"(?:第\s*(\d(?:[ \t]*\d){0,4})\s*页|\b(?:page|p\.)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d)|(?:页码|页号)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d))", re.I)
 CAPTION = re.compile(
-    r"^(图|表|figure|table)\s*(\d+(?:[-.]\d+)*)(?![\d.-])"
-    r"(?:$|[\s:：、].*|[\u3400-\u9fff].*)", re.I
+    r"^(图|表|figure|fig\.?|table)\s*(\d+(?:[-.]\d+)*)(?![\d.-])"
+    r"(?=$|[\s:、\u3400-\u9fff])[\s:、]*(.*)", re.I
 )
 HEADING = re.compile(
     r"^(?:第[一二三四五六七八九十百\d]+[章节]|\d+(?:\.\d+){0,5}[、.]?)"
@@ -23,7 +25,7 @@ HEADING = re.compile(
 def normalize_ocr_line(value):
     value = unicodedata.normalize("NFKC", value).strip()
     value = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", value)
-    value = re.sub(r"(?<=\d)\s*[一－–—-]\s*(?=\d)", "-", value)
+    value = re.sub(r"(?<=\d)\s*[一－–—−‑-]\s*(?=\d)", "-", value)
     return re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", value)
 
 
@@ -41,11 +43,19 @@ def unique_records(records):
     return result
 
 
-def caption_key(value):
+def caption_parts(value):
     match = CAPTION.fullmatch(normalize_ocr_line(value))
     if match:
-        kind, number = match.groups()
-        return {"figure": "图", "table": "表"}.get(kind.lower(), kind), number
+        kind, number, title = match.groups()
+        # Body references like "图 2-1 所示为…" are not captions.
+        if re.match(r"^(?:所示|所列|显示了|给出了|描述了|列出了|shows?\b|lists?\b)", title, re.I):
+            return None
+        return ("图" if kind == "图" or kind.lower().startswith("fig") else "表", number), normalized(title)
+
+
+def caption_key(value):
+    parts = caption_parts(value)
+    return parts[0] if parts else None
 
 
 def explicit_location(value):
@@ -56,31 +66,59 @@ def explicit_location(value):
     return "\n".join(f"截图识别：{line}（待核对）" for line in dict.fromkeys(found))
 
 
-def table_captions(document):
-    """Associate adjacent table captions with their OOXML table paragraphs."""
-    captions = {}
+def reference_objects(package, document, records, warnings):
+    """Map table cells and embedded image bytes to adjacent caption records."""
+    tables = {}
+    figures = defaultdict(list)
+    digests = {}
+    relationships = package.rels("word/document.xml")
+    pictures = {}
+    for paragraph in elements(document, "p"):
+        for node in paragraph.iter():
+            if local(node.tag) in {"blip", "imagedata"}:
+                relation = relationships.get(attr(node, "embed") or attr(node, "id"))
+                if relation and relation[0] == "image":
+                    pictures.setdefault(id(paragraph), []).append(relation[1])
+
     for parent in document.iter():
         blocks = [node for node in parent if local(node.tag) in {"p", "tbl"}
-                  and (local(node.tag) == "tbl" or text(node))]
+                  and (local(node.tag) == "tbl" or id(node) in records or id(node) in pictures)]
         for index, node in enumerate(blocks):
-            if local(node.tag) != "tbl":
+            table = local(node.tag) == "tbl"
+            if not table and id(node) not in pictures:
                 continue
-            neighbors = blocks[max(0, index - 1):index]
-            # A caption immediately before the next table belongs to that table.
-            if index + 2 >= len(blocks) or local(blocks[index + 2].tag) != "tbl":
-                neighbors += blocks[index + 1:index + 2]
+            # Between consecutive objects prefer a table label above, a figure label below.
+            previous = blocks[index - 2] if index >= 2 else None
+            following = blocks[index + 2] if index + 2 < len(blocks) else None
+            neighbors = []
+            if index and (table or id(previous) not in pictures):
+                neighbors.append(blocks[index - 1])
+            if index + 1 < len(blocks) and (not table or following is None or local(following.tag) != "tbl"):
+                neighbors.append(blocks[index + 1])
             candidates = []
             for neighbor in neighbors:
-                if local(neighbor.tag) != "p" or is_toc_paragraph(neighbor):
-                    continue
-                value = text(neighbor)
-                key = caption_key(value)
-                if key and key[0] == "表":
-                    candidates.append(value)
-            if len(candidates) == 1:
+                record = records.get(id(neighbor))
+                key = caption_key(record[0]) if record else None
+                if key and key[0] == ("表" if table else "图"):
+                    candidates.append(record)
+            if len(candidates) != 1:
+                continue
+            if table:
                 for paragraph in elements(node, "p"):
-                    captions.setdefault(id(paragraph), candidates[0])
-    return captions
+                    record = records.get(id(paragraph))
+                    if record:
+                        tables[id(record)] = candidates[0]
+            else:
+                for target in pictures[id(node)]:
+                    if target not in digests:
+                        try:
+                            digests[target] = sha256(package.zip.read(target)).digest()
+                        except Exception:
+                            warnings.append("原手册中有图片无法读取，已保留文字匹配。")
+                            digests[target] = None
+                    if digests[target]:
+                        figures[digests[target]].append(candidates[0])
+    return tables, figures
 
 
 def reference_matches(value, reference):
@@ -116,10 +154,29 @@ def reference_matches(value, reference):
 
 def reference_title_matches(value, reference):
     """Prioritize screenshot headings and figure/table captions over body text."""
-    keys = {caption_key(line) for line in value.splitlines()} - {None}
-    captions = [record for record in reference if caption_key(record[0]) in keys]
+    keys = defaultdict(set)
+    lines = value.splitlines()
+    for index, line in enumerate(lines):
+        parts = caption_parts(line)
+        if parts:
+            keys[parts[0]].add(parts[1])
+            if not parts[1] and index + 1 < len(lines):
+                keys[parts[0]].add(normalized(lines[index + 1]))
+    by_number = defaultdict(list)
+    if keys:
+        for record in reference:
+            parts = caption_parts(record[0])
+            if parts and parts[0] in keys:
+                by_number[parts[0]].append((record, parts[1]))
+    captions = []
+    uncertain = False
+    for key, candidates in by_number.items():
+        exact = [record for record, title in candidates if title and title in keys[key]]
+        if not exact and "" not in keys[key]:
+            uncertain = True
+        captions.extend(exact or [record for record, _ in candidates])
     if captions:
-        return captions, False
+        return captions, uncertain
     lines = [normalized(line) for line in value.splitlines()
              if not PAGE.fullmatch(line.strip()) and not caption_key(line) and line.strip()]
     titled = [record for record in reference if record[2] is not None and record[2] < 9
@@ -128,7 +185,7 @@ def reference_title_matches(value, reference):
     for record in titled:
         candidate = normalized(record[0])
         if candidate and any(line == candidate or (
-                min(len(line), len(candidate)) >= 6 and (line in candidate or candidate in line))
+                len(line) >= 6 and line in candidate)
                 for line in lines if line):
             exact.append(record)
     if exact:
@@ -169,13 +226,69 @@ def match_reference(value, reference):
     return "\n".join(dict.fromkeys(lines)), matches[0][0] if len(matches) == 1 else ""
 
 
+def table_matches(value, reference, table_notes):
+    """Combine short cell values within one table, never across tables."""
+    lines = [normalized(line) for line in value.splitlines()
+             if not PAGE.fullmatch(line.strip()) and not caption_key(line)]
+    groups = defaultdict(list)
+    for record in reference:
+        caption = table_notes.get(id(record))
+        if not caption:
+            continue
+        cell = normalized(record[0])
+        if len(cell) < 2 or cell.isdigit():
+            continue
+        if any(cell in line or (len(line) >= 8 and line in cell) for line in lines):
+            groups[id(caption)].append((cell, record))
+    qualified = []
+    for group in groups.values():
+        cells = sorted({cell for cell, _ in group}, key=lambda cell: (-len(cell), cell))
+        # Short terms embedded in a prose sentence are not sufficient. They
+        # must occur separately or together as an OCR row of table values.
+        evidence = set()
+        for line in lines:
+            if not line:
+                continue
+            covered = set()
+            remaining = line
+            for cell in cells:
+                if len(cell) >= 8 and (cell in line or (len(line) >= 8 and line in cell)):
+                    evidence.add(cell)
+                if cell in remaining:
+                    covered.add(cell)
+                    remaining = remaining.replace(cell, " ")
+            if not remaining.strip():
+                evidence.update(covered)
+        if sum(map(len, evidence)) >= 8:
+            qualified.append((evidence, group))
+    # A second table matching only the shared headers is weaker evidence.
+    return [record for evidence, group in qualified
+            if not any(evidence < other for other, _ in qualified)
+            for cell, record in group if cell in evidence]
+
+
 def match_screenshot(value, reference, table_notes):
+    # Some OCR engines put the label and the number in separate text boxes.
+    value = re.sub(r"(?im)^(图|表|figure|fig\.?|table)[ \t]*\r?\n(?=\s*\d)", r"\1 ", value)
     titles, title_approximate = reference_title_matches(value, reference)
+    cells = table_matches(value, reference, table_notes) if table_notes else []
     if any(caption_key(record[0]) for record in titles):
-        return titles, title_approximate, True
+        # Use the matched row's page for a table spanning multiple pages.
+        matches = []
+        for title in titles:
+            matches.extend([cell for cell in cells if table_notes[id(cell)] is title] or [title])
+        return matches, title_approximate, True
+    if cells:
+        scoped = [cell for cell in cells if any(cell[1] == title[1] for title in titles)]
+        return scoped or cells, False, True
     body, body_approximate = reference_matches(value, reference)
     if not titles:
         return body, body_approximate, False
+    if not body_approximate:
+        scoped = [record for record in body if record[2] is None and
+                  any(record[1] == title[1] for title in titles)]
+        if scoped:
+            return scoped, False, not title_approximate
     if body and not body_approximate and (title_approximate or any(id(record) in table_notes for record in body)):
         return body, False, not title_approximate
     return titles, title_approximate, not title_approximate
@@ -228,22 +341,25 @@ def _numbered_paragraphs(package, document):
     return result
 
 
-def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, ocr_backend="windows", ai=False):
+def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, ocr_backend="windows", ai=False,
+                        *, reference_pages=False):
     comments = []
     reference_records = []
     reference_captions = {}
+    reference_figures = {}
+    page_labels = None
     if reference:
         try:
             with Package(reference, warnings) as original:
                 document = original.xml("word/document.xml")
-                captions = table_captions(document)
+                records = {}
                 for paragraph, value, title, level in paragraph_records(
                         original, document, warnings, skip_toc=True):
                     if value:
                         record = (value, title, level)
                         reference_records.append(record)
-                        if id(paragraph) in captions:
-                            reference_captions[id(record)] = captions[id(paragraph)]
+                        records[id(paragraph)] = record
+                reference_captions, reference_figures = reference_objects(original, document, records, warnings)
         except Exception as exc:
             warnings.append(f"原始文档无法读取：{type(exc).__name__}：{exc}；继续保留意见和截图。")
     with Package(path, warnings) as package:
@@ -313,9 +429,13 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
         matched_contexts = []
         locations = {}
         for image in comment.screenshots:
-            matches, approximate, matched_title = match_screenshot(
-                image.ocr_text, reference_records, reference_captions)
-            if ai_settings.get("key") and reference_records:
+            figures = reference_figures.get(sha256(image.data).digest()) if reference_figures else None
+            if figures:
+                matches, approximate, matched_title = unique_records(figures), False, True
+            else:
+                matches, approximate, matched_title = match_screenshot(
+                    image.ocr_text, reference_records, reference_captions)
+            if ai_settings.get("key") and reference_records and not matched_title:
                 from .model_api import select_candidates, recognize_image
                 from .progress import stage
                 stage(75, "AI 辅助定位截图")
@@ -340,11 +460,22 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                 except Exception as exc:
                     reason = str(exc) if isinstance(exc, RuntimeError) else "模型服务调用失败"
                     warnings.append("AI 辅助定位失败：" + reason + "；已保留本地定位结果。")
+            if reference_pages and matches and page_labels is None:
+                from .word_layout import reference_page_labels
+                page_labels = reference_page_labels(reference, reference_records, warnings)
+            image_locations = defaultdict(list)
             for record in matches:
                 paragraph, title, _ = record
-                location = anchor_title(reference_captions.get(id(record), paragraph), title)
-                locations[location] = locations.get(location, True) and approximate
+                caption = reference_captions.get(id(record))
+                location = anchor_title(caption[0] if caption else paragraph, title)
+                image_locations[location].append(page_labels.get(id(record)) if page_labels is not None else "")
                 matched_contexts.append(paragraph)
+            for location, pages in image_locations.items():
+                # One screenshot can match several paragraphs of the same
+                # section. Only mark it missing if none supplied a page.
+                for page in [p for p in pages if p is not None] or ["（页码未获取）"]:
+                    line = location + page
+                    locations[line] = locations.get(line, True) and approximate
             if not matches:
                 hint = explicit_location(image.ocr_text)
                 if hint:

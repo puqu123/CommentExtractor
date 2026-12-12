@@ -71,21 +71,7 @@ def candidates_for(query, records, limit=20):
         if score > 0:
             ranked.append((score, (paragraph, title, level)))
     ranked.sort(key=lambda item: item[0], reverse=True)
-    chosen = [record for _, record in ranked[:limit]]
-    chosen_keys = {(record[0], record[1]) for record in chosen}
-    # OCR may yield only a page number or miss the relevant phrase. Add a
-    # bounded sample across the manual so vision can still compare the image
-    # against more than the first few pages. The whole manual is never sent.
-    if len(chosen) < limit and records:
-        stride = max(1, len(records) // max(1, limit - len(chosen)))
-        for record in records[::stride]:
-            key = (record[0], record[1])
-            if record[0] and key not in chosen_keys:
-                chosen.append(record)
-                chosen_keys.add(key)
-                if len(chosen) >= limit:
-                    break
-    return chosen
+    return [record for _, record in ranked[:limit]]
 
 
 def _request(settings, content):

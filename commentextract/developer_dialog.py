@@ -112,6 +112,10 @@ class DeveloperImportDialog(QDialog):
         self.addon_note.setObjectName("hint")
         self.addon_note.setToolTip(addon_message)
         settings.addWidget(self.addon_note)
+        self.reference_pages = QCheckBox("读取原手册页码（需要 Microsoft Word，耗时较长）")
+        self.reference_pages.setEnabled(False)
+        self.reference_edit.textChanged.connect(lambda path: self.reference_pages.setEnabled(bool(path)))
+        settings.addWidget(self.reference_pages)
         from .model_settings import configured, load_settings
         model_ready = configured(load_settings())
         self.ai_check = QCheckBox("使用 AI 辅助定位")
@@ -165,6 +169,8 @@ class DeveloperImportDialog(QDialog):
             options["content_mode"] = self.content_mode.currentData()
         if self.ai_check.isChecked():
             options["ai"] = True
+        if options["reference"] and self.reference_pages.isChecked():
+            options["reference_pages"] = True
         return options
 
 

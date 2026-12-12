@@ -6,6 +6,32 @@ import shutil
 import subprocess
 import tempfile
 import re
+from collections import defaultdict
+import unicodedata
+
+
+def _page_paragraphs(pages):
+    """Reassemble paragraphs split across Word pages, preserving table cells."""
+    rows = []
+    pending = []
+    start = end = None
+
+    def finish():
+        if pending:
+            rows.append(dict(text="".join(pending), page=start, end_page=end))
+            pending.clear()
+
+    for page in pages:
+        for index, fragment in enumerate(re.split(r"[\r\x07\x0c]", page["body"])):
+            if index:
+                finish()
+            if fragment.strip():
+                if not pending:
+                    start = page["page"]
+                end = page["page"]
+                pending.append(fragment)
+    finish()
+    return rows
 
 
 def read_layout(source, convert=False, include_comments=False, copy_input=True, *, convert_only=False):
@@ -49,7 +75,7 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
         try:
             payload = json.loads(result.read_text(encoding="utf-8-sig"))
             if isinstance(payload, dict):
-                paragraphs = payload.get("paragraphs", [])
+                paragraphs = _page_paragraphs(payload["pages"]) if "pages" in payload else payload.get("paragraphs", [])
                 comments = payload.get("comments", [])
             else:  # Older script output, retained for compatibility with cached environments.
                 paragraphs, comments = payload, []
@@ -63,6 +89,46 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
             raise RuntimeError("Microsoft Word 未返回有效的页码结果；已保留批注提取。") from exc
         result = (paragraphs, converted.read_bytes() if convert else None)
         return result + (comments if isinstance(comments, list) else [],) if include_comments else result
+
+
+def reference_page_labels(source, records, warnings):
+    """Pair equal paragraphs in document order, never by XML offset alone."""
+    from .progress import stage
+    stage(86, "通过 Microsoft Word 读取原手册页码")
+    try:
+        layout, _ = read_layout(source)
+    except (RuntimeError, OSError) as exc:
+        warnings.append(f"原手册页码未获取：{exc} 已保留章节和题注。")
+        return {}
+
+    def key(value):
+        # Keep punctuation, especially the separators in figure/table numbers.
+        return re.sub(r"[\s\x00-\x1f]+", "", unicodedata.normalize("NFKC", value))
+
+    original = defaultdict(list)
+    rendered = defaultdict(list)
+    for record in records:
+        original[key(record[0])].append(record)
+    for row in layout:
+        if isinstance(row, dict) and isinstance(row.get("text"), str):
+            rendered[key(row["text"])].append(row)
+    labels = {}
+    for value, group in original.items():
+        rows = rendered.get(value, ())
+        # A missing or extra occurrence (TOC, text box, revision) invalidates
+        # occurrence order for this text. Leave it unresolved.
+        if not value or len(rows) != len(group):
+            continue
+        for record, row in zip(group, rows):
+            try:
+                start = int(row.get("page") or 0)
+                end = int(row.get("end_page") or start)
+            except (ValueError, TypeError):
+                continue
+            if start > 0:
+                pages = f"{start}–{end}" if end > start else str(start)
+                labels[id(record)] = f"（第 {pages} 页）"
+    return labels
 
 
 def add_pages(location, context, paragraphs):

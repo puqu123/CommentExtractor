@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--reviewer", default="", help="开发评审的评审人，默认留空")
     parser.add_argument("--no-ocr", action="store_true", help="保留截图但不执行离线 OCR")
     parser.add_argument("--ocr-backend", choices=["windows", "rapidocr"], default="windows", help="离线截图识别引擎")
-    parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取普通 Word 批注的排版页码")
+    parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取普通批注或开发评审原手册的排版页码")
     parser.add_argument("--content-mode", choices=["both", "text", "images"], default="both", help="导出已识别文字与截图 / 仅文字 / 仅截图；不影响评审意见正文")
     args = parser.parse_args()
     if not args.diagnostics_only and args.output is None:
@@ -28,7 +28,7 @@ def main():
     if args.diagnostics_only:
         results = [extract_file(path, developer=args.developer_word, reference=args.reference,
                                 reviewer=args.reviewer, ocr=not args.no_ocr, ocr_backend=args.ocr_backend,
-                                word_pages=args.word_pages) for path in files]
+                                word_pages=args.word_pages, reference_pages=args.word_pages) for path in files]
         print(support_report(results))
         print(f"未处理输入条目：{len(skipped)}；未包含这些条目的名称或路径。")
         return 0 if results and not any(result.error for result in results) and not skipped else 1
@@ -42,7 +42,7 @@ def main():
     for path in files:
         result = extract_file(path, developer=args.developer_word, reference=args.reference,
                               reviewer=args.reviewer, ocr=not args.no_ocr, ocr_backend=args.ocr_backend,
-                              word_pages=args.word_pages)
+                              word_pages=args.word_pages, reference_pages=args.word_pages)
         if result.error:
             print(f"失败：{path.name} — {result.error}")
             failed = True

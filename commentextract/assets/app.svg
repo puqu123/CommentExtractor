@@ -1,27 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>CommentExtractor</title>
+  <desc>Two ivory quotation marks in a tangerine comment bubble.</desc>
   <defs>
-    <linearGradient id="tile" x1="54" y1="30" x2="456" y2="490" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#203D60"/>
-      <stop offset="1" stop-color="#0B2239"/>
+    <linearGradient id="edge" x1="42" y1="170" x2="442" y2="402" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F56317"/>
+      <stop offset=".4" stop-color="#CF3019"/>
+      <stop offset="1" stop-color="#B71438"/>
     </linearGradient>
-    <linearGradient id="bubble" x1="255" y1="267" x2="439" y2="427" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#38D9B3"/>
-      <stop offset="1" stop-color="#0AA986"/>
+    <linearGradient id="face" x1="132" y1="24" x2="350" y2="424" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFAA27"/>
+      <stop offset=".42" stop-color="#FF6C13"/>
+      <stop offset=".8" stop-color="#FA3A24"/>
+      <stop offset="1" stop-color="#EC2041"/>
     </linearGradient>
+    <linearGradient id="rim" x1="256" y1="34" x2="256" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFDC77"/>
+      <stop offset="1" stop-color="#FF753A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="200" y1="125" x2="258" y2="318" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".6" stop-color="#FFFDF4"/>
+      <stop offset="1" stop-color="#FFE5B3"/>
+    </linearGradient>
+    <path id="bubble" d="M177 34H335C442 34 490 84 490 187V240C490 343 442 393 335 393H240L120 465C107 473 93 465 96 449L110 384C51 367 22 319 22 240V187C22 84 70 34 177 34Z"/>
+    <path id="quote" d="M164 122H201C226 122 239 135 239 160V198C239 252 215 291 166 312C157 316 150 313 146 305L137 287C133 279 135 273 143 268C161 257 172 246 176 230H164C139 230 126 217 126 192V160C126 135 139 122 164 122Z"/>
+    <g id="quotes">
+      <use xlink:href="#quote"/>
+      <use xlink:href="#quote" x="147"/>
+    </g>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
-  <path d="M143 102h138l69 70v170a38 38 0 0 1-38 38H143a38 38 0 0 1-38-38V140a38 38 0 0 1 38-38Z" fill="#061D32" opacity=".2" transform="translate(0 12)"/>
-  <path d="M143 94h138l69 70v170a38 38 0 0 1-38 38H143a38 38 0 0 1-38-38V132a38 38 0 0 1 38-38Z" fill="#F8FCFF"/>
-  <path d="M281 94v47a23 23 0 0 0 23 23h46Z" fill="#C7D9E9"/>
-  <rect x="145" y="190" width="114" height="15" rx="7.5" fill="#52728F"/>
-  <rect x="145" y="230" width="151" height="15" rx="7.5" fill="#52728F"/>
-  <rect x="145" y="270" width="88" height="15" rx="7.5" fill="#52728F"/>
-  <path d="M291 270h113a42 42 0 0 1 42 42v52a42 42 0 0 1-42 42h-54l-47 35v-35h-12a42 42 0 0 1-42-42v-52a42 42 0 0 1 42-42Z" fill="#071F32" opacity=".22" transform="translate(0 8)"/>
-  <path d="M291 260h113a42 42 0 0 1 42 42v52a42 42 0 0 1-42 42h-54l-47 35v-35h-12a42 42 0 0 1-42-42v-52a42 42 0 0 1 42-42Z" fill="url(#bubble)"/>
-  <g fill="#073D3F" opacity=".86">
-    <rect x="290" y="301" width="37" height="16" rx="6"/>
-    <rect x="342" y="301" width="61" height="16" rx="6"/>
-    <rect x="290" y="343" width="37" height="16" rx="6"/>
-    <rect x="342" y="343" width="61" height="16" rx="6"/>
-  </g>
+  <use xlink:href="#bubble" y="17" fill="url(#edge)"/>
+  <use xlink:href="#bubble" fill="url(#face)"/>
+  <path d="M25 224V187C25 86 72 37 177 37H335C440 37 487 86 487 187V224" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <use xlink:href="#quotes" y="16" fill="#AD1323" opacity=".22"/>
+  <use xlink:href="#quotes" y="7" fill="#FFD19C"/>
+  <use xlink:href="#quotes" fill="url(#ivory)"/>
 </svg>

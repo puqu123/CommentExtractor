@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import unicodedata
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
@@ -194,7 +195,15 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                     cell.font = Font(name="微软雅黑", size=11, color="176B8A" if cell.hyperlink else "243447")
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
                     cell.fill = PatternFill("solid", fgColor="F0F6FA" if cell.row % 2 == 0 else "FFFFFF")
-                sheet.row_dimensions[row[0].row].height = 60 if sheet != report else 42
+                height = 60 if sheet != report else 42
+                if sheet != report and "\n" in (row[2].value or ""):
+                    # Don't hide alternative locations below the first few lines.
+                    lines = 0
+                    for line in row[2].value.splitlines():
+                        width = sum(2 if unicodedata.east_asian_width(c) in "FW" else 1 for c in line)
+                        lines += 1 + max(0, width - 1) // (location_width - 3)
+                    height = min(409, max(height, 18 * lines + 6))
+                sheet.row_dimensions[row[0].row].height = height
             for index, width in enumerate(widths[sheet.title], 1):
                 sheet.column_dimensions[get_column_letter(index)].width = width
         fd, name = tempfile.mkstemp(suffix=".xlsx", dir=str(output_dir))

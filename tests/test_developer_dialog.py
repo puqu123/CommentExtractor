@@ -27,6 +27,7 @@ def test_both_document_roles_are_visible_before_file_picker(application, monkeyp
 
 
 def test_native_pickers_choose_roles_and_cancel_keeps_selection(application, tmp_path, monkeypatch):
+    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda: {})
     dialog = DeveloperImportDialog()
     reviews = [str(tmp_path / "评审甲.docx"), str(tmp_path / "评审乙.docx")]
     reference = str(tmp_path / "原手册.docx")
@@ -47,6 +48,8 @@ def test_native_pickers_choose_roles_and_cancel_keeps_selection(application, tmp
     dialog.reviewer_edit.setText("开发甲")
     dialog.ocr_check.setChecked(False)
     assert dialog.options() == {"developer": True, "reviewer": "开发甲", "reference": reference, "ocr": False}
+    dialog.reference_pages.setChecked(True)
+    assert dialog.options()["reference_pages"] is True
     dialog.accept()
     assert dialog.result() == QDialog.Accepted
 

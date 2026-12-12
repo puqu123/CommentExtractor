@@ -14,11 +14,13 @@ def excerpt(value, length=48):
     return value[:length] + ("…" if len(value) > length else "")
 
 
-def is_toc_paragraph(paragraph):
+def is_toc_paragraph(paragraph, style_names=None):
     """Exclude Word-generated directory entries, not ordinary cross-references."""
     styles = elements(paragraph, "pStyle")
     style = attr(styles[0], "val") if styles else ""
-    return bool(re.fullmatch(r"(?:toc|目录)\s*[1-9]|table\s*of\s*figures|图表目录", style, re.I))
+    names = (style, style_names.get(style, "")) if style_names else (style,)
+    return any(re.fullmatch(r"(?:toc|目录)\s*[1-9]|table\s*of\s*figures|图表目录", name, re.I)
+               for name in names)
 
 
 def paragraph_records(package, document, warnings=None, *, skip_toc=False):
@@ -51,8 +53,12 @@ def paragraph_records(package, document, warnings=None, *, skip_toc=False):
 
     headings = []
     records = []
+    style_names = {sid: attr(name, "val") for sid, node in styles.items() for name in elements(node, "name")}
+    # Table values such as "100 ms" must not replace the enclosing chapter
+    # for the rest of the manual.
+    table_paragraphs = {id(p) for cell in elements(document, "tc") for p in elements(cell, "p")}
     for paragraph in elements(document, "p"):
-        if skip_toc and is_toc_paragraph(paragraph):
+        if skip_toc and is_toc_paragraph(paragraph, style_names):
             continue
         value = text(paragraph)
         props = next((p for p in paragraph if local(p.tag) == "pPr"), None)
@@ -66,7 +72,7 @@ def paragraph_records(package, document, warnings=None, *, skip_toc=False):
                 level = style_level(attr(style[0], "val"))
         numbered = NUMBERED_HEADING.fullmatch(value)
         chinese = CHINESE_HEADING.fullmatch(value)
-        if level is None and value and (numbered or chinese):
+        if level is None and id(paragraph) not in table_paragraphs and value and (numbered or chinese):
             level = numbered.group(1).count(".") if numbered else 0
         if level is not None and level < 9 and value:
             headings = [(n, title) for n, title in headings if n < level]

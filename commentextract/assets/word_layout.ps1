@@ -21,6 +21,32 @@ try {
     }
     $stage = 'LAYOUT'
     $document.Repaginate()
+    if (-not $IncludeComments -and -not $ConvertedFile) {
+        # Reading every Paragraph.Range over COM times out on long manuals.
+        # Read the main story in page-sized ranges, keeping Word's page labels.
+        $pages = [Collections.Generic.List[object]]::new()
+        $count = [int]$document.ComputeStatistics(2)
+        $end = $document.Content.End
+        $range = $document.GoTo(1, 1, 1)
+        for ($index = 1; $index -le $count; $index++) {
+            $next = if ($index -lt $count) { $document.GoTo(1, 1, ($index + 1)) } else { $null }
+            $stop = if ($null -ne $next) { $next.Start } else { $end }
+            $start = $range.Start
+            if ($stop -lt $start) { throw 'Invalid page boundary' }
+            $page = [int]$range.Information(1)
+            if ([int]$range.Information(3) -ne $index) {
+                # Word can report the preceding page at a table row boundary.
+                $probe = $document.Range($start, [Math]::Min([int]$stop, [int]($start + 1)))
+                $page = if ([int]$probe.Information(3) -eq $index) { [int]$probe.Information(1) } else { 0 }
+            }
+            if ($page -le 0) { $page = $index }
+            $pages.Add(@{page=$page; body=[string]$document.Range($start, $stop).Text})
+            $range = $next
+        }
+        $payload = @{pages=$pages.ToArray()}
+        [IO.File]::WriteAllText($OutputFile, (ConvertTo-Json -InputObject $payload -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+        return
+    }
     $paragraphs = [Collections.Generic.List[object]]::new()
     $heading = ''
     foreach ($paragraph in $document.Paragraphs) {

@@ -8,7 +8,8 @@ from .support import Collector, absolute_path, exception_details
 SUPPORTED = {".doc", ".docx", ".xlsx", ".pptx"}
 
 
-def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True, progress=None, word_pages=False, ocr_backend="windows", ai=False) -> Extraction:
+def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True, progress=None, word_pages=False,
+                 reference_pages=False, ocr_backend="windows", ai=False) -> Extraction:
     source = absolute_path(path)
     result = Extraction(source)
     diagnostic = Collector(source, "developer_word" if developer else "standard")
@@ -25,14 +26,16 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
             from .word_layout import read_layout
             stage(10, "通过 Microsoft Word 转换旧格式副本")
             try:
-                layout, converted, word_comments = read_layout(
-                    source, convert=True, include_comments=not developer)
+                conversion = read_layout(source, convert=True, include_comments=not developer, convert_only=developer)
             except RuntimeError:
                 # Some Word installations reject a temporary copy of legacy
                 # documents; retry opening the original read-only, still saving
                 # the converted output only inside the temporary workspace.
-                layout, converted, word_comments = read_layout(
-                    source, convert=True, include_comments=not developer, copy_input=False)
+                conversion = read_layout(source, convert=True, include_comments=not developer,
+                                         convert_only=developer, copy_input=False)
+            layout, converted = conversion[:2]
+            if not developer:
+                word_comments = conversion[2]
             folder = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="CommentExtractor-doc-")))
             read_path = folder / "converted.docx"
             read_path.write_bytes(converted)
@@ -57,7 +60,8 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
                     except RuntimeError as exc:
                         result.warnings.append("原手册未能读取：" + str(exc) + " 已保留评审意见及截图。")
                         reference_read = None
-                comments = read_developer_word(read_path, result.warnings, reviewer, reference_read, ocr, ocr_backend, ai)
+                comments = read_developer_word(read_path, result.warnings, reviewer, reference_read, ocr, ocr_backend,
+                                               ai, reference_pages=reference_pages)
             else:
                 from .word import read_word
                 comments = read_word(read_path, result.warnings)
