@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .models import HEADERS, ACCEPTANCE_COLUMN, SCREENSHOT_COLUMN, ACCEPTANCE
+from .models import HEADERS, ACCEPTANCE_COLUMN, ACCEPTANCE
 
 ICON_PATH = Path(__file__).resolve().parent / "assets/app.ico"
 
@@ -104,10 +104,7 @@ def build_ui(window, acceptance_delegate):
     name_block.addWidget(tagline)
     brand.addLayout(name_block)
     brand.addStretch()
-    window.model_button = QPushButton("模型设置")
-    window.model_button.setToolTip("配置可选的公司内部模型服务。")
-    brand.addWidget(window.model_button)
-    offline = QLabel("● 本地处理 · AI 可选")
+    offline = QLabel("● 本地离线处理")
     offline.setObjectName("offline")
     brand.addWidget(offline)
     outer.addWidget(masthead)
@@ -256,6 +253,8 @@ def build_ui(window, acceptance_delegate):
     read_only = QLabel("提取字段只读")
     read_only.setObjectName("readOnly")
     table_heading.addWidget(read_only)
+    window.fields_button = QPushButton("字段设置")
+    window.fields_button.setToolTip("选择预览和导出的列，或套用评审跟踪表")
     table_layout.addLayout(table_heading)
     filters = QHBoxLayout()
     window.search = QLineEdit()
@@ -266,6 +265,7 @@ def build_ui(window, acceptance_delegate):
     window.acceptance_filter.addItems(["全部接受情况", "未填写", *ACCEPTANCE[1:]])
     window.acceptance_filter.setMinimumWidth(135)
     filters.addWidget(window.acceptance_filter)
+    filters.addWidget(window.fields_button)
     table_layout.addLayout(filters)
     window.table = ReviewTable(0, len(HEADERS))
     window.table.setHorizontalHeaderLabels(HEADERS)
@@ -281,9 +281,6 @@ def build_ui(window, acceptance_delegate):
     window.table.verticalHeader().setDefaultSectionSize(96)
     window.table.verticalHeader().setToolTip("拖动行号之间的边界调整行高。")
     window.table.setItemDelegateForColumn(ACCEPTANCE_COLUMN, acceptance_delegate(window.table))
-    for index, width in enumerate([72, 145, 190, 145, 110, 75, 245, 106, 105, 240]):
-        window.table.setColumnWidth(index, width)
-    window.table.setColumnHidden(SCREENSHOT_COLUMN, True)  # Reserved export column; Office screenshots are not produced.
     window.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     window.table.horizontalHeader().setSectionsMovable(False)
     window.table.horizontalHeader().setToolTip("拖动列边界调整宽度；列顺序与导出的 Excel 一致。")

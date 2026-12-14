@@ -6,8 +6,35 @@ import subprocess
 import sys
 import tempfile
 import time
+import re
 
 _rapid_engine = None
+
+
+def rapid_text(result):
+    """Join a detached chapter number to its title on the same visual line."""
+    boxes = []
+    for points, value, *_ in result:
+        xs, ys = zip(*points)
+        boxes.append((min(xs), min(ys), max(xs), max(ys), value))
+    joined = {}
+    consumed = set()
+    for index, (left, top, right, bottom, value) in enumerate(boxes):
+        if not re.fullmatch(r"\s*(?:第\s*)?\d{1,3}(?:\.\d+)*(?:章)?\s*", value):
+            continue
+        candidates = []
+        for j, (x, y, _, end, title) in enumerate(boxes):
+            height = end - y
+            if (j in consumed or height <= 0 or not 0 <= x - right <= 4 * height
+                    or min(bottom, end) - max(top, y) < .6 * height
+                    or bottom - top < .8 * height or not re.match(r"[^\W\d_]", title.strip())):
+                continue
+            candidates.append((x, j, title))
+        if candidates:
+            _, j, title = min(candidates)
+            joined[index] = value.strip() + " " + title.strip()
+            consumed.add(j)
+    return "\n".join(joined.get(i, row[4]) for i, row in enumerate(boxes) if i not in consumed)
 
 
 def recognize_images_rapid(images, warnings):
@@ -30,7 +57,16 @@ def recognize_images_rapid(images, warnings):
         stage(40 + int(45 * (index - 1) / len(images)), f"增强 OCR 识别截图 {index}/{len(images)}")
         try:
             result, _ = _rapid_engine(image.data)
-            image.ocr_text = "\n".join(line[1] for line in result or [])
+            result = result or []
+            try:
+                from .review_marks import review_regions
+                body, selected, focus = review_regions(image.data, result)
+                image.navigation_title = selected
+                image.focus_text = rapid_text(focus)
+                image.ocr_text = rapid_text(body)
+            except Exception:
+                image.ocr_text = rapid_text(result)
+                warnings.append("截图区域分析失败，已使用整图文字匹配。")
             if not image.ocr_text:
                 warnings.append("增强 OCR 未识别出文字，原图保留。")
         except Exception as exc:

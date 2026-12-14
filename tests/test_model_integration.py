@@ -77,7 +77,7 @@ def test_settings_key_is_protected_and_retained(tmp_path, monkeypatch):
     assert not model_settings.load_settings()["vision"]
 
 
-def test_model_failure_preserves_comments_and_local_result(tmp_path, monkeypatch):
+def test_disabled_ai_never_reads_settings_or_calls_model(tmp_path, monkeypatch):
     from docx import Document
     from .test_developer_word import make_review
     from commentextract.extract import extract_file
@@ -87,22 +87,22 @@ def test_model_failure_preserves_comments_and_local_result(tmp_path, monkeypatch
     reference = tmp_path / "manual.docx"
     manual.save(reference)
     review = make_review(tmp_path / "review.docx")
-    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda **kwargs: {"key": "dummy"})
+    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda **kwargs: pytest.fail("AI settings read"))
     def ocr(images, warnings):
         for image in images:
             image.ocr_text = "接口响应时间不超过两秒。"
     monkeypatch.setattr("commentextract.ocr.recognize_images", ocr)
     def fail(*args):
-        raise RuntimeError("模型服务返回 HTTP 429")
+        pytest.fail("AI call")
     monkeypatch.setattr("commentextract.model_api.select_candidates", fail)
     result = extract_file(review, developer=True, reference=reference, ai=True)
     assert not result.error and len(result.issues) == 3
     assert "接口" in result.issues[0].root.location
     assert len(result.issues[0].root.screenshots) == 2
-    assert any("HTTP 429" in item for item in result.warnings)
+    assert not any("AI" in item for item in result.warnings)
 
 
-def test_model_selected_text_keeps_all_reused_sections(tmp_path, monkeypatch):
+def test_legacy_ai_flag_keeps_local_reused_sections(tmp_path, monkeypatch):
     from docx import Document
     from .test_developer_word import make_review
     from commentextract.extract import extract_file
@@ -113,7 +113,7 @@ def test_model_selected_text_keeps_all_reused_sections(tmp_path, monkeypatch):
     reference = tmp_path / "manual.docx"
     manual.save(reference)
     review = make_review(tmp_path / "review.docx")
-    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda **kwargs: {"key": "dummy"})
+    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda **kwargs: pytest.fail("AI settings read"))
     def ocr(images, warnings):
         for image in images:
             image.ocr_text = "接口响应时间不超过两秒。"

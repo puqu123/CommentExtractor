@@ -1,12 +1,12 @@
 """Collect inputs with an explanation for every skipped file."""
 from .extract import SUPPORTED
-from .models import HEADERS
+from .models import HEADERS, valid_fields
 from .support import absolute_path
 from .ooxml import Package, elements, text
 
 
 def is_export(path):
-    if path.suffix.lower() != ".xlsx" or "_评审意见" not in path.stem:
+    if path.suffix.lower() != ".xlsx":
         return False
     try:
         with Package(path) as package:
@@ -25,6 +25,11 @@ def is_export(path):
                     headers.append(shared[int(elements(cell, "v")[0].text)])
                 else:
                     headers.append(text(cell))
+            if "docProps/core.xml" in package.names and valid_fields(headers):
+                if any(n.text == "CommentExtractor.review.v1" for n in elements(package.xml("docProps/core.xml"), "identifier")):
+                    return True
+            if "_评审意见" not in path.stem:
+                return False
             legacy = [h for h in HEADERS if h != "上下文截图"] + ["上下文截图"]
             return headers in (HEADERS, [h for h in HEADERS if h != "文件名"],
                                legacy, [h for h in legacy if h != "文件名"])

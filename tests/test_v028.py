@@ -234,7 +234,7 @@ def test_multiple_screenshots_use_body_locations_not_toc(tmp_path, monkeypatch):
     result = extract_file(make_review(tmp_path / 'review.docx'), developer=True, reference=reference, word_pages=True)
     assert not result.error
     location = result.issues[0].root.location
-    assert location.splitlines() == ['5.1 FastCheck板卡', '5.1 FastCheck板卡 · 图7-81 快速检测界面']
+    assert location.splitlines() == ['1、5.1 FastCheck板卡', '2、5.1 FastCheck板卡 > 图7-81 快速检测界面']
     assert '安全注意事项' not in location and '搜索' not in location
     assert '第 2 页' not in location
 

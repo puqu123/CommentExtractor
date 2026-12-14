@@ -13,13 +13,18 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
-from .models import HEADERS, ACCEPTANCE, ACCEPTANCE_COLUMN, SCREENSHOT_COLUMN, CONTEXT_COLUMN, IMAGE_EXTENSIONS
+from .models import HEADERS, ACCEPTANCE, IMAGE_EXTENSIONS, field_values, valid_fields
 
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
-def export_result(result, output_dir, filename=None, content_mode="both"):
+def export_result(result, output_dir, filename=None, content_mode="both", *, fields=None):
     """One workbook per source; atomically reserve names and never overwrite."""
+    fields = HEADERS if fields is None else fields
+    if not valid_fields(fields):
+        raise ValueError("请选择有效的导出字段。")
+    columns = {name: i for i, name in enumerate(fields, 1)}
+    screenshot = columns.get("上下文截图")
     if content_mode not in {"both", "text", "images"}:
         raise ValueError("未知的内容导出方式。")
     if result.error:
@@ -55,7 +60,8 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
     workbook = Workbook()
     summary = workbook.active
     summary.title = "评审汇总"
-    summary.append(HEADERS)
+    workbook.properties.identifier = "CommentExtractor.review.v1"
+    summary.append(list(fields))
 
     def set_text(cell, value):
         value = "" if value is None else str(value)
@@ -79,11 +85,14 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
             stage(10 + int(70 * (row - 1) / max(1, len(result.issues))), f"整理 Excel 意见 {row-1}/{len(result.issues)}")
             if issue.acceptance not in ACCEPTANCE:
                 raise ValueError("是否接受只能填写：是、否、重复，或留空。")
-            for column, value in enumerate(issue.values(result.source.name), 1):
-                if column == CONTEXT_COLUMN + 1 and issue_mode == "images" and issue.screenshots:
+            for column, value in enumerate(field_values(issue, result.source.name, fields, row-1), 1):
+                if column == columns.get("序号"):
+                    summary.cell(row, column, value)
+                    continue
+                if column == columns.get("对应原文／内容") and issue_mode == "images" and issue.screenshots:
                     value = ""
                 set_text(summary.cell(row, column), value)
-            if issue.screenshots and issue_mode != "text":
+            if screenshot and issue.screenshots and issue_mode != "text":
                 from PIL import Image as PILImage, ImageOps
                 from openpyxl.drawing.image import Image as ExcelImage
                 assets.mkdir(exist_ok=True)
@@ -102,7 +111,7 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                             originals.append(source.convert("RGB"))
                     except Exception:
                         warnings.append("有截图不能生成缩略图，已保留原始附件。")
-                cell = summary.cell(row, HEADERS.index("上下文截图") + 1)
+                cell = summary.cell(row, screenshot)
                 preview = assets / f"截图_{row - 1:04d}_预览.png"
                 if originals:
                     # Preserve readable resolution in the linked preview; only
@@ -124,7 +133,7 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                     thumbnail = ExcelImage(thumbnail_data)
                     from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, AnchorMarker
                     from openpyxl.drawing.xdr import XDRPositiveSize2D
-                    thumbnail.anchor = OneCellAnchor(_from=AnchorMarker(col=SCREENSHOT_COLUMN, row=row-1, rowOff=20*9525),
+                    thumbnail.anchor = OneCellAnchor(_from=AnchorMarker(col=screenshot-1, row=row-1, rowOff=20*9525),
                                                     ext=XDRPositiveSize2D(int(thumbnail.width*9525), int(thumbnail.height*9525)))
                     summary.add_image(thumbnail)
                 set_text(cell, f"查看截图（{len(image_names)}张）")
@@ -140,30 +149,39 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                 cell.hyperlink = link.relative_to(output_dir).as_posix()
                 for image in originals:
                     image.close()
-            elif issue_mode == "text":
-                set_text(summary.cell(row, SCREENSHOT_COLUMN + 1), "")
-        validation = DataValidation(type="list", formula1='"' + ",".join(ACCEPTANCE[1:]) + '"', allow_blank=True)
-        validation.errorTitle = "请选择接受情况"
-        validation.error = "请选择：是、否、重复；也可以留空。"
-        validation.showErrorMessage = True
-        validation.errorStyle = "stop"
-        summary.add_data_validation(validation)
-        acceptance_letter = get_column_letter(ACCEPTANCE_COLUMN + 1)
-        validation.add(f"{acceptance_letter}2:{acceptance_letter}{max(2, summary.max_row)}")
+            elif screenshot and issue_mode == "text":
+                set_text(summary.cell(row, screenshot), "")
+        for name, options in [("是否接受", ACCEPTANCE[1:]), ("修改情况", ("已修改", "未修改", "重复"))]:
+            if name not in columns:
+                continue
+            letter = get_column_letter(columns[name])
+            validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', allow_blank=True)
+            validation.errorTitle = "请选择" + name
+            validation.error = "请选择：" + "、".join(options) + "；也可以留空。"
+            validation.showErrorMessage = name == "是否接受"
+            validation.errorStyle = "stop"
+            summary.add_data_validation(validation)
+            validation.add(f"{letter}2:{letter}{max(2, summary.max_row)}")
         report = workbook.create_sheet("提取报告")
         report.append(["项目", "结果"])
         partial = any(w.startswith("部分提取：") for w in warnings)
         status = "部分提取（存在未读取部件，请核对）" if partial else ("提取完成（有提示，请核对完整性）" if warnings else "提取完成")
         report.append(["处理结果", status if result.issues else "未发现可读取批注"])
         report.append(["主意见数量", len(result.issues)])
-        report.append(["重复意见数量", f'=COUNTIF(\'评审汇总\'!{acceptance_letter}:{acceptance_letter},"重复")'])
+        count_field = next((name for name in ("是否接受", "修改情况") if name in columns), None)
+        duplicate_count = sum(issue.acceptance == "重复" for issue in result.issues)
+        if count_field:
+            letter = get_column_letter(columns[count_field])
+            duplicate_count = f'=COUNTIF(\'评审汇总\'!{letter}:{letter},"重复")'
+        report.append(["重复意见数量", duplicate_count])
         report.append(["去除已标记重复的意见数量", "=B3-B4"])
         workbook.calculation.fullCalcOnLoad = True
         workbook.calculation.forceFullCalc = True
         workbook.calculation.calcMode = "auto"
         report.append(["回复数量", result.comment_count - len(result.issues)])
-        report.append(["使用说明", "是否接受留空待填写；同一问题首次计入意见，后续相同意见人工标记为重复。回复人仅表示回复作者。"])
-        report.append(["统计说明", "重复数和去重后的数量使用公式，Excel 打开后自动计算；同一问题后续各行标记为重复，首次出现的行保留原接受情况。"])
+        report.append(["使用说明", "修改人、修改情况、分类、细分和备注如有选用，请在 Excel 中填写。回复人仅表示回复作者。"])
+        report.append(["统计说明", f"重复数按“{count_field}”列中的“重复”自动计算。" if count_field
+                       else "重复数采用导出时已标记为重复的意见数量。"])
         report.append(["附件说明", "如有 TXT 或截图，请将 Excel 和同名附件目录一起移动。点击截图列的文字链接打开本地截图列表，再逐张查看原图。普通 .xlsx 不含双击放大宏。"])
         for warning in dict.fromkeys(warnings):
             report.append(["提示", ""])
@@ -174,13 +192,15 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                 report.append(["汇总来源文件", ""])
                 set_text(report.cell(report.max_row, 2), str(source))
             report.append(["意见来源", "原始评审返回文件"])
-            for issue in result.issues:
+            for number, issue in enumerate(result.issues, 1):
                 row = report.max_row + 1
-                set_text(report.cell(row, 1), issue.id)
+                set_text(report.cell(row, 1), issue.id if "意见编号" in columns else str(number))
                 set_text(report.cell(row, 2), str(issue.source or result.source))
         source_types = {Path(p).suffix.lower() for p in (result.sources or [result.source])}
         location_width = 16 if source_types == {".xlsx"} else 32
-        widths = {"评审汇总": [14, 38, location_width, 48, 18, 16, 52, 16, 22, 60], "提取报告": [22, 100]}
+        sizes = dict(zip(HEADERS, [14, 38, location_width, 48, 18, 16, 52, 16, 22, 60]))
+        sizes.update({"序号": 10, "问题描述": 52, "备注": 40})
+        widths = {"评审汇总": [sizes.get(name, 16) for name in fields], "提取报告": [22, 100]}
         for sheet in workbook:
             sheet.freeze_panes = "A2"
             sheet.auto_filter.ref = sheet.dimensions
@@ -196,10 +216,11 @@ def export_result(result, output_dir, filename=None, content_mode="both"):
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
                     cell.fill = PatternFill("solid", fgColor="F0F6FA" if cell.row % 2 == 0 else "FFFFFF")
                 height = 60 if sheet != report else 42
-                if sheet != report and "\n" in (row[2].value or ""):
+                location = row[columns["位置"]-1].value if sheet != report and "位置" in columns else ""
+                if "\n" in (location or ""):
                     # Don't hide alternative locations below the first few lines.
                     lines = 0
-                    for line in row[2].value.splitlines():
+                    for line in location.splitlines():
                         width = sum(2 if unicodedata.east_asian_width(c) in "FW" else 1 for c in line)
                         lines += 1 + max(0, width - 1) // (location_width - 3)
                     height = min(409, max(height, 18 * lines + 6))

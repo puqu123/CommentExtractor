@@ -52,7 +52,7 @@ if __name__ == "__main__":
         developer_outputs = root / "developer-output"
         subprocess.run([str(executable), "--cli", str(developer_inputs / "02_开发评审_五条意见.docx"),
                         "--developer-word", "--reference", str(developer_inputs / "01_被评审原文_虚构.docx"),
-                        "--reviewer", "开发甲", "-o", str(developer_outputs)],
+                        "--reviewer", "开发甲", "--ocr-backend", "windows", "-o", str(developer_outputs)],
                        check=True, timeout=90, env=environment, cwd=temporary)
         developer_workbook = next(developer_outputs.glob("*.xlsx"))
         workbook = load_workbook(developer_workbook)
@@ -76,7 +76,7 @@ if __name__ == "__main__":
             sheet = workbook["评审汇总"]
             assert sheet["C2"].value == "3.2 接口设计"
             assert "接口设计" in sheet["C3"].value
-            assert sheet["C4"].value == "4.1 数据统计 · 图 4-1 样本数量统计"
+            assert sheet["C4"].value == "4.1 数据统计 > 图 4-1 样本数量统计"
             assert "接口响应时间" in sheet["D2"].value
             assert len(sheet._images) == 4
             workbook.close()

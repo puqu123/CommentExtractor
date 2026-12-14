@@ -16,10 +16,13 @@ def main():
     parser.add_argument("--reference", type=Path, help="开发评审对应的原始 Word（.docx），用于匹配定位")
     parser.add_argument("--reviewer", default="", help="开发评审的评审人，默认留空")
     parser.add_argument("--no-ocr", action="store_true", help="保留截图但不执行离线 OCR")
-    parser.add_argument("--ocr-backend", choices=["windows", "rapidocr"], default="windows", help="离线截图识别引擎")
+    parser.add_argument("--ocr-backend", choices=["windows", "rapidocr"], help="离线截图识别引擎，默认优先使用已安装的增强包")
     parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取普通批注或开发评审原手册的排版页码")
-    parser.add_argument("--content-mode", choices=["both", "text", "images"], default="both", help="导出已识别文字与截图 / 仅文字 / 仅截图；不影响评审意见正文")
+    parser.add_argument("--content-mode", choices=["both", "text", "images"], default="both", help="导出匹配原文与截图 / 仅文字 / 仅截图；不影响评审意见正文")
     args = parser.parse_args()
+    if args.ocr_backend is None:
+        from .ocr_addon import rapidocr_status
+        args.ocr_backend = "rapidocr" if args.developer_word and not args.no_ocr and rapidocr_status()[0] else "windows"
     if not args.diagnostics_only and args.output is None:
         parser.error("导出需要指定 -o / --output。")
     failed = False

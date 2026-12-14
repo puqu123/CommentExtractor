@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 
 from .models import Comment, Screenshot, IMAGE_EXTENSIONS
 from .ooxml import Package, attr, elements, local, text
-from .word_locations import excerpt, paragraph_records
+from .word_locations import display_path, excerpt, paragraph_records
 
 NUMBER = re.compile(r"^\s*(?:\d{1,3}[、．.](?!\d)|[（(]\d{1,3}[）)]|\d{1,3}[）)])\s*(.*)", re.S)
 PAGE = re.compile(r"(?:第\s*(\d(?:[ \t]*\d){0,4})\s*页|\b(?:page|p\.)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d)|(?:页码|页号)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d))", re.I)
@@ -129,17 +129,29 @@ def reference_matches(value, reference):
     if not needles:
         return [], False
     matches = []
-    for record in reference:
+    evidence = defaultdict(set)
+    for index, record in enumerate(reference):
+        if record[2] is not None and record[2] < 9 or caption_key(record[0]):
+            continue
         candidate = normalized(record[0])
-        if len(candidate) >= 8 and any(n in candidate or candidate in n for n in needles):
-            matches.append(record)
+        if len(candidate) < 8:
+            continue
+        hits = {n for n in needles if n in candidate or candidate in n}
+        if hits:
+            matches.append((index, record))
+            evidence[index] = hits
     if matches:
-        # Prefer the body match when the same section has both kinds of evidence.
-        matches = [record for record in matches if record[2] is None or not any(
-            other[1] == record[1] and other[2] is None for other in matches)]
-        return matches, False
+        # Prefer a contiguous passage over isolated repetitions of its lines.
+        local_hits = {i: set().union(*(evidence[j] for j in range(i-3, i+4)
+                                       if j in evidence and reference[j][1] == record[1]))
+                      for i, record in matches}
+        best = max(map(len, local_hits.values()))
+        supported = set().union(*(hits for hits in local_hits.values() if len(hits) == best))
+        return [r for i, r in matches if len(local_hits[i]) == best or not evidence[i] <= supported], False
     scored = []
     for record in reference:
+        if record[2] is not None and record[2] < 9 or caption_key(record[0]):
+            continue
         candidate = normalized(record[0])
         scores = [SequenceMatcher(None, needle, candidate, autojunk=False).ratio()
                   for needle in needles if min(len(needle), len(candidate)) >= 12
@@ -190,7 +202,7 @@ def reference_title_matches(value, reference):
             exact.append(record)
     if exact:
         return [record for record in exact if not any(
-            other[1].startswith(record[1] + " / ") for other in exact)], False
+            other[1].startswith(record[1] + " > ") for other in exact)], False
     scored = []
     for record in titled:
         paragraph, title, _ = record
@@ -213,7 +225,7 @@ def reference_title_matches(value, reference):
 def anchor_title(paragraph, title):
     caption = paragraph.strip() if caption_key(paragraph) else ""
     if title or caption:
-        return " · ".join(part for part in (title, caption) if part)
+        return " > ".join(part for part in (display_path(title), caption) if part)
     return f'原文：“{excerpt(paragraph).rstrip("…")}”'
 
 
@@ -267,9 +279,77 @@ def table_matches(value, reference, table_notes):
             for cell, record in group if cell in evidence]
 
 
-def match_screenshot(value, reference, table_notes):
+SECTION = re.compile(r"^(?:第\s*)?(\d{1,3}(?:\.\d+)*)(?:[章节、.]?)\s*([^\W\d_][^。；，,;]{0,60})$")
+SEE_ALSO = re.compile(r"(?:详见|参见|参阅|参考(?=[“「《第图表\d])|见第|请查看|请阅读|see\s+(?:chapter|section|figure|table))", re.I)
+
+
+def numbered_scope(lines, reference):
+    """Require the displayed number and title to agree. Never use the number alone."""
+    clues = []
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"(?:第\s*)?\d{1,3}(?:\.\d+)*章?", line) and i + 1 < len(lines):
+            line += " " + lines[i + 1]
+        match = SECTION.fullmatch(line)
+        if match and not PAGE.fullmatch(line):
+            clues.append((match[1], normalized(match[2])))
+    opening = {normalized(line) for line in lines[:3] if len(normalized(line)) >= 4}
+    if not clues and not opening:
+        return None
+    candidates = []
+    for i, (paragraph, path, level) in enumerate(reference):
+        if level is None or level >= 9:
+            continue
+        label = path.rsplit(" > ", 1)[-1]
+        match = SECTION.fullmatch(normalize_ocr_line(label))
+        # OCR sometimes omits an oversized chapter numeral. A matching
+        # standalone title plus the visible subsection can recover the parent.
+        if match and "." not in match[1] and normalized(match[2]) in opening:
+            if not clues or any(n.startswith(match[1] + ".") for n, _ in clues):
+                candidates.append((0, i, match[1]))
+        elif not match and level == 0 and normalized(paragraph) in opening:
+            for n, _ in clues:
+                if "." in n:
+                    candidates.append((0, i, n.split(".")[0]))
+        for number, title in clues:
+            if match:
+                if number != match[1] or title != normalized(match[2]):
+                    continue
+            elif title != normalized(paragraph) or level != number.count("."):
+                continue
+            candidates.append((number.count("."), i, number))
+    for depth, i, number in sorted(candidates):
+        heading = reference[i]
+        if sum(1 for _, j, n in candidates if n == number and j != i):
+            continue
+        end = next((j for j in range(i+1, len(reference))
+                    if reference[j][2] is not None and reference[j][2] <= heading[2]), len(reference))
+        return heading, reference[i:end], number
+
+
+def screenshot_lines(value):
     # Some OCR engines put the label and the number in separate text boxes.
     value = re.sub(r"(?im)^(图|表|figure|fig\.?|table)[ \t]*\r?\n(?=\s*\d)", r"\1 ", value)
+    lines = [normalize_ocr_line(line) for line in value.splitlines() if line.strip()]
+    # Ignore references even when OCR wrapped the referenced title to the next line.
+    lines = [line for i, line in enumerate(lines) if not SEE_ALSO.search(line)
+             and not (i and SEE_ALSO.search(lines[i-1]) and
+                      (SECTION.fullmatch(line) or caption_key(line)))]
+    return lines
+
+
+def match_screenshot(lines, reference, table_notes, chapters):
+    value = "\n".join(lines)
+    scope = numbered_scope(lines, reference)
+    if scope:
+        heading, reference, number = scope
+        if "." not in number and not any(caption_key(line) for line in lines):
+            body, approximate = reference_matches(value, reference)
+            label = heading[1].rsplit(" > ", 1)[-1]
+            if not SECTION.fullmatch(label) and (body or any(
+                    line.startswith(number + ".") for line in lines)):
+                label = f"第{number}章 {label}"
+            chapters[heading[1]] = (heading, label)
+            return [heading], False, body or [heading]
     titles, title_approximate = reference_title_matches(value, reference)
     cells = table_matches(value, reference, table_notes) if table_notes else []
     if any(caption_key(record[0]) for record in titles):
@@ -277,21 +357,65 @@ def match_screenshot(value, reference, table_notes):
         matches = []
         for title in titles:
             matches.extend([cell for cell in cells if table_notes[id(cell)] is title] or [title])
-        return matches, title_approximate, True
+        return matches, title_approximate, matches
     if cells:
         scoped = [cell for cell in cells if any(cell[1] == title[1] for title in titles)]
-        return scoped or cells, False, True
+        return scoped or cells, False, scoped or cells
     body, body_approximate = reference_matches(value, reference)
+    if scope:
+        return [heading], False, body or [heading]
     if not titles:
-        return body, body_approximate, False
+        return body, body_approximate, body
     if not body_approximate:
         scoped = [record for record in body if record[2] is None and
                   any(record[1] == title[1] for title in titles)]
         if scoped:
-            return scoped, False, not title_approximate
+            return scoped, False, scoped
     if body and not body_approximate and (title_approximate or any(id(record) in table_notes for record in body)):
-        return body, False, not title_approximate
-    return titles, title_approximate, not title_approximate
+        return body, False, body
+    return titles, title_approximate, titles
+
+
+def match_review_image(image, lines, reference, table_notes, chapters):
+    """Use a highlighted outline item as a scope, never as evidence by itself."""
+    selected = screenshot_lines(image.navigation_title)
+    scope = numbered_scope(selected, reference) if selected else None
+    focus = screenshot_lines(image.focus_text)
+    if focus:
+        # An explicit marked caption takes precedence over other visible
+        # figures/tables. A marked body line still needs a manual match.
+        captions = [line for line in focus if caption_key(line)]
+        if captions:
+            found, approx = reference_title_matches("\n".join(captions), reference)
+            if found:
+                if scope:
+                    ids = {id(r) for r in scope[1]}
+                    found = [r for r in found if id(r) in ids] or found
+                return found, approx, found
+
+    if scope:
+        heading, section, _ = scope
+        for query in (focus, lines):
+            if not query:
+                continue
+            body, approx = reference_matches("\n".join(query), section)
+            if body and (not approx or query is focus):
+                return body, approx, body
+        if not lines:
+            return [heading], True, [heading]
+
+    matches, approximate, contexts = match_screenshot(lines, reference, table_notes, chapters)
+    if focus:
+        focused, fuzzy = reference_matches("\n".join(focus), reference)
+        if focused and not fuzzy:
+            ids = {id(r) for r in focused}
+            relevant = [r for r in contexts if id(r) in ids]
+            if relevant:
+                # Preserve chapter-opening page and table/figure associations.
+                return [r for r in matches if id(r) in ids] or matches, approximate, relevant
+            if not matches or approximate:
+                return focused, False, focused
+    return matches, approximate, contexts
 
 
 def _numbered_paragraphs(package, document):
@@ -343,6 +467,7 @@ def _numbered_paragraphs(package, document):
 
 def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, ocr_backend="windows", ai=False,
                         *, reference_pages=False):
+    # Accept the legacy ai argument without accessing stored settings or the network.
     comments = []
     reference_records = []
     reference_captions = {}
@@ -417,49 +542,34 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
             (recognize_images_rapid if ocr_backend == "rapidocr" else recognize_images)(images, warnings)
         except Exception as exc:
             warnings.append(f"截图识别失败：{type(exc).__name__}：{exc}；意见和原图仍保留。")
-    ai_settings = {}
-    if ai:
-        from .model_settings import load_settings
-        ai_settings = load_settings(include_key=True)
-        if not ai_settings.get("key"):
-            warnings.append("AI 辅助定位不可用：无法读取模型配置或密钥，已保留本地定位结果。")
-        elif not reference_records:
-            warnings.append("AI 辅助定位需要可读取的原手册；已保留意见和截图。")
     for comment in comments:
         matched_contexts = []
         locations = {}
+        chapters = {}
+        results = []
         for image in comment.screenshots:
+            lines = screenshot_lines(image.ocr_text)
             figures = reference_figures.get(sha256(image.data).digest()) if reference_figures else None
             if figures:
-                matches, approximate, matched_title = unique_records(figures), False, True
+                matches, approximate = unique_records(figures), False
+                contexts = matches
             else:
-                matches, approximate, matched_title = match_screenshot(
-                    image.ocr_text, reference_records, reference_captions)
-            if ai_settings.get("key") and reference_records and not matched_title:
-                from .model_api import select_candidates, recognize_image
-                from .progress import stage
-                stage(75, "AI 辅助定位截图")
-                try:
-                    query = image.ocr_text
-                    if not query and ai_settings.get("vision", True):
-                        query = recognize_image(ai_settings, image)
-                        image.ocr_text = query
-                        matches, approximate, matched_title = match_screenshot(
-                            query, reference_records, reference_captions)
-                    selected = select_candidates(ai_settings, image, query or comment.text, reference_records)
-                    if selected and not matched_title:
-                        # Reused identical text can appear in other sections. Never
-                        # silently discard those locations even if the model picks one.
-                        selected_texts = {normalized(record[0]) for record in selected}
-                        matches = [record for record in reference_records if normalized(record[0]) in selected_texts]
-                        approximate = True
-                    elif not matched_title and selected == []:
-                        warnings.append("AI 未确认截图位置，保留本地匹配结果，请核对。")
-                    elif not matched_title:
-                        warnings.append("AI 定位没有足够的原文候选，保留本地匹配结果，请核对。")
-                except Exception as exc:
-                    reason = str(exc) if isinstance(exc, RuntimeError) else "模型服务调用失败"
-                    warnings.append("AI 辅助定位失败：" + reason + "；已保留本地定位结果。")
+                matches, approximate, contexts = match_review_image(
+                    image, lines, reference_records, reference_captions, chapters)
+            results.append((matches, approximate, lines, contexts))
+        # Resolve every image first so a chapter opener can also cover a
+        # preceding detail screenshot. Keep distinct figures and tables.
+        for matches, approximate, lines, contexts in results:
+            # A repeated excerpt can be disambiguated by a chapter opener in
+            # the same review. Do not discard distinct text or named objects.
+            if chapters and len(matches) > 1 and all(
+                    r[2] is None and id(r) not in reference_captions and not caption_key(r[0])
+                    for r in matches):
+                inside = [r for r in matches if any(
+                    r[1] == path or r[1].startswith(path + " > ") for path in chapters)]
+                duplicates = {r[0] for r in inside}
+                matches = [r for r in matches if r in inside or r[0] not in duplicates]
+            matched_contexts.extend(r[0] for r in contexts)
             if reference_pages and matches and page_labels is None:
                 from .word_layout import reference_page_labels
                 page_labels = reference_page_labels(reference, reference_records, warnings)
@@ -468,8 +578,12 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                 paragraph, title, _ = record
                 caption = reference_captions.get(id(record))
                 location = anchor_title(caption[0] if caption else paragraph, title)
+                if not caption and not caption_key(paragraph):
+                    for path, (heading, label) in chapters.items():
+                        if title == path or title.startswith(path + " > "):
+                            record, location = heading, label
+                            break
                 image_locations[location].append(page_labels.get(id(record)) if page_labels is not None else "")
-                matched_contexts.append(paragraph)
             for location, pages in image_locations.items():
                 # One screenshot can match several paragraphs of the same
                 # section. Only mark it missing if none supplied a page.
@@ -477,24 +591,18 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                     line = location + page
                     locations[line] = locations.get(line, True) and approximate
             if not matches:
-                hint = explicit_location(image.ocr_text)
+                hint = explicit_location("\n".join(lines))
                 if hint:
                     for line in hint.splitlines():
                         locations[line] = False
                 else:
                     locations["位置未确定（见截图）"] = False
-        ocr_text = "\n".join(image.ocr_text for image in comment.screenshots if image.ocr_text)
-        comment.location = "\n".join(location + ("（待核对）" if approximate else "")
-                                     for location, approximate in locations.items())
-        if not comment.location:
-            comment.location = "位置未确定"
-        matched_context = "\n".join(dict.fromkeys(matched_contexts))
-        sections = []
-        if matched_context:
-            sections.append("匹配到的原文：\n" + matched_context)
-        if ocr_text:
-            sections.append("截图文字识别（请核对原图）：\n" + ocr_text)
-        comment.context = "\n\n".join(sections)
+        lines = [location + ("（待核对）" if approximate else "")
+                 for location, approximate in locations.items()]
+        if len(lines) > 1:
+            lines = [f"{index}、{line}" for index, line in enumerate(lines, 1)]
+        comment.location = "\n".join(lines) or "位置未确定"
+        comment.context = "\n".join(dict.fromkeys(matched_contexts))
     warnings.append("开发评审按顶层编号归组，文字和截图均保留；未自动区分正文中的回复，请核对分条及位置。")
     if not reviewer:
         warnings.append("开发评审未指定评审人，姓名留空；不使用文档作者或最后修改人推断评审人。")

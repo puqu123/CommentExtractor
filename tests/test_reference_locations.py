@@ -4,6 +4,124 @@ from commentextract.extract import extract_file
 from .test_developer_word import picture
 
 
+def test_numbered_chapter_uses_opener_and_ignores_other_sections(tmp_path, monkeypatch):
+    manual = Document()
+    manual.add_heading("5 准备工作", 1)
+    manual.add_heading("设备维护", 2)
+    manual.add_heading("6 设备维护", 1)
+    manual.add_heading("6.1 版本要求", 2)
+    body = "维护前请检查设备运行状态。"
+    manual.add_paragraph(body)
+    manual.add_heading("7 手工操作", 1)
+    manual.add_paragraph(body)
+    locations = locate(tmp_path, monkeypatch, manual,
+                       [f"6\n设备维护\n6.1 版本要求\n{body}\n详细介绍请参见\n7 手工操作", f"设备维护\n{body}\n6.1 版本要求"],
+                       [dict(text="6 设备维护", page=15), dict(text="6.1 版本要求", page=16),
+                        dict(text=body, page=17), dict(text=body, page=21)])
+    assert locations == ["第6章 设备维护（第 15 页）"] * 2
+
+
+def test_auto_numbering_and_split_heading_boxes(tmp_path, monkeypatch):
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from commentextract.ocr import rapid_text
+
+    doc = Document()
+    numbering = doc.part.numbering_part.element
+    numbering.append(parse_xml(f'''<w:abstractNum {nsdecls("w")} w:abstractNumId="91">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>
+        <w:lvlText w:val="%1"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/>
+        <w:lvlText w:val="%1.%2"/></w:lvl>
+        <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="none"/>
+        <w:lvlText w:val=""/></w:lvl></w:abstractNum>'''))
+    numbering.append(parse_xml(f'''<w:num {nsdecls("w")} w:numId="91">
+        <w:abstractNumId w:val="91"/><w:lvlOverride w:ilvl="0">
+        <w:startOverride w:val="5"/></w:lvlOverride></w:num>'''))
+    for title, depth in [("软件安装", 0), ("设备维护", 0), ("版本要求", 1), ("手动维护", 0),
+                         ("前提条件", 2), ("维护步骤", 1)]:
+        p = doc.add_heading(title, depth + 1)
+        num = p._p.get_or_add_pPr().get_or_add_numPr()
+        num.get_or_add_numId().val = 91
+        num.get_or_add_ilvl().val = depth
+    ocr = rapid_text([([[20, 10], [70, 80]], "6", 1),
+                      ([[25, 170], [350, 200]], "6.1 版本要求", 1),
+                      ([[95, 31], [310, 74]], "设备维护", 1)])
+    assert ocr.splitlines()[0] == "6 设备维护"
+    assert locate(tmp_path, monkeypatch, doc, [ocr, "6.1 版本要求", "7 手动维护", "维护步骤"]) == [
+        "第6章 设备维护", "第6章 设备维护 > 版本要求", "第7章 手动维护", "第7章 手动维护 > 维护步骤"]
+
+
+def test_two_screenshots_share_chapter_and_only_export_source(tmp_path, monkeypatch):
+    from docx.shared import Pt
+    from .test_developer_word import make_review
+    from commentextract.export import export_result
+    from openpyxl import load_workbook
+    doc = Document()
+    doc.add_paragraph().add_run("6").font.size = Pt(36)
+    doc.add_paragraph().add_run("设备维护").font.size = Pt(24)
+    doc.add_paragraph("6.1 环境要求")
+    body = "系统应自动记录每次维护的结果。"
+    doc.add_paragraph(body)
+    reference = tmp_path / "source.docx"
+    doc.save(reference)
+
+    def recognize(images, warnings):
+        images[0].ocr_text = "6.1 环境要求\n" + body
+        images[1].ocr_text = "6 设备维护\n" + body + "\n额外的批改标记"
+        images[2].ocr_text = "无关图片"
+
+    monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
+    result = extract_file(make_review(tmp_path / "review.docx"), developer=True, reference=reference)
+    assert result.issues[0].root.location == "第6章 设备维护"
+    wb = load_workbook(export_result(result, tmp_path / "out"))
+    assert wb.active["D2"].value == body
+    assert wb.active["D3"].value is None
+    wb.close()
+
+
+def test_continuous_text_outweighs_an_isolated_repeat(tmp_path, monkeypatch):
+    doc = Document()
+    first = "请检查配置是否已经保存。"
+    second = "注意查看设备的运行状态。"
+    doc.add_heading("系统配置", 1)
+    doc.add_paragraph(first)
+    doc.add_paragraph(second)
+    doc.add_heading("重复片段", 1)
+    doc.add_paragraph(first)
+    assert locate(tmp_path, monkeypatch, doc, [first + "\n" + second]) == ["系统配置"]
+
+
+def test_chapter_disambiguates_reused_text_but_keeps_other_screenshot(tmp_path, monkeypatch):
+    doc = Document()
+    body = "请核对所有配置参数是否正确。"
+    for title in ("5 手动配置", "6 自动配置"):
+        doc.add_heading(title, 1)
+        doc.add_paragraph(body)
+    reference = tmp_path / "manual.docx"
+    doc.save(reference)
+    review = Document()
+    review.add_paragraph("1、核对")
+    for _ in range(3):
+        review.add_picture(picture())
+    path = tmp_path / "review.docx"
+    review.save(path)
+
+    def recognize(images, warnings):
+        images[0].ocr_text = body
+        images[1].ocr_text = "6 自动配置"
+        if len(images) == 3:
+            images[2].ocr_text = "5 手动配置"
+
+    monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
+    result = extract_file(path, developer=True, reference=reference)
+    assert result.issues[0].root.location == "1、第5章 手动配置\n2、第6章 自动配置"
+    review.paragraphs[-1].clear()
+    review.save(path)
+    result = extract_file(path, developer=True, reference=reference)
+    assert result.issues[0].root.location == "第6章 自动配置"
+
+
 def locate(tmp_path, monkeypatch, manual, screenshots, layout=None, *, ocr=True):
     reference = tmp_path / "manual.docx"
     manual.save(reference)
@@ -45,7 +163,7 @@ def test_actual_body_page_wins_over_heading_and_ocr_page(tmp_path, monkeypatch):
         dict(text="使用说明", page=3), dict(text="\x0c", page=3),
         dict(text=body, page=4, end_page=5),
     ])
-    assert locations == ["使用说明（第 4–5 页）", "安装说明（第 2 页）\n使用说明（第 4–5 页）"]
+    assert locations == ["使用说明（第 4–5 页）", "1、安装说明（第 2 页）\n2、使用说明（第 4–5 页）"]
 
 
 def test_short_cells_match_one_table_and_use_row_page(tmp_path, monkeypatch):
@@ -64,8 +182,8 @@ def test_short_cells_match_one_table_and_use_row_page(tmp_path, monkeypatch):
         dict(text="采样周期", page=3), dict(text="测量单位", page=4),
         dict(text="图 3-3 数据统计", page=5),
     ])
-    table_location = "3.2 参数配置 · 表 3-1 测量参数（第 3 页）"
-    assert locations == [table_location, table_location, "位置未确定（见截图）", "3.2 参数配置 · 图 3-3 数据统计（第 5 页）"]
+    table_location = "3.2 参数配置 > 表 3-1 测量参数（第 3 页）"
+    assert locations == [table_location, table_location, "位置未确定（见截图）", "3.2 参数配置 > 图 3-3 数据统计（第 5 页）"]
 
 
 def test_repeated_number_uses_caption_text_and_skips_cross_reference(tmp_path, monkeypatch):
@@ -75,7 +193,7 @@ def test_repeated_number_uses_caption_text_and_skips_cross_reference(tmp_path, m
     doc.add_paragraph("图 3-2 数据统计")
     doc.add_paragraph("图 3-21 保存记录")
     locations = locate(tmp_path, monkeypatch, doc, ["图\n３ — ２ 数 据 统 计", "Fig. 3-2", "图 3-2\n安装向导"])
-    assert locations == ["图 3-2 数据统计", "图 3-2 安装向导\n图 3-2 数据统计", "图 3-2 安装向导"]
+    assert locations == ["图 3-2 数据统计", "1、图 3-2 安装向导\n2、图 3-2 数据统计", "图 3-2 安装向导"]
 
 
 def test_shared_headers_are_weaker_than_specific_values(tmp_path, monkeypatch):
@@ -105,7 +223,7 @@ def test_identical_embedded_image_without_ocr_preserves_multiple_uses(tmp_path, 
     doc.add_paragraph("图 1 开始")
     doc.add_picture(picture())
     doc.add_paragraph("图 2 完成")
-    assert locate(tmp_path, monkeypatch, doc, [""], ocr=False) == ["图 1 开始\n图 2 完成"]
+    assert locate(tmp_path, monkeypatch, doc, [""], ocr=False) == ["1、图 1 开始\n2、图 2 完成"]
 
 
 def test_layout_failure_or_unpaired_repeats_never_guess_page(tmp_path, monkeypatch):

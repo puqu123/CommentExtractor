@@ -97,13 +97,15 @@ class DeveloperImportDialog(QDialog):
         from .ocr_addon import rapidocr_status
         ready, addon_message = rapidocr_status()
         self.ocr_backend.setToolTip(addon_message)
-        if not ready:
+        if ready:
+            self.ocr_backend.setCurrentIndex(1)
+        else:
             self.ocr_backend.setItemText(1, "增强离线识别（需扩展包）")
             self.ocr_backend.model().item(1).setEnabled(False)
         self.ocr_check.toggled.connect(self.ocr_backend.setEnabled)
         self.content_mode = QComboBox()
         self.content_mode.addItem("导出：文字 + 截图", "both")
-        self.content_mode.addItem("导出：仅文字", "text")
+        self.content_mode.addItem("导出：仅原文", "text")
         self.content_mode.addItem("导出：仅截图", "images")
         self.content_mode.setToolTip("适用于本次导入的文件，评审意见和回复正文始终保留。")
         row = QHBoxLayout(); row.addWidget(self.ocr_backend, 1); row.addWidget(self.content_mode, 1)
@@ -113,19 +115,10 @@ class DeveloperImportDialog(QDialog):
         self.addon_note.setToolTip(addon_message)
         settings.addWidget(self.addon_note)
         self.reference_pages = QCheckBox("读取原手册页码（需要 Microsoft Word，耗时较长）")
+        self.reference_pages.setChecked(True)
         self.reference_pages.setEnabled(False)
         self.reference_edit.textChanged.connect(lambda path: self.reference_pages.setEnabled(bool(path)))
         settings.addWidget(self.reference_pages)
-        from .model_settings import configured, load_settings
-        model_ready = configured(load_settings())
-        self.ai_check = QCheckBox("使用 AI 辅助定位")
-        self.ai_check.setChecked(model_ready)
-        self.ai_check.setEnabled(model_ready)
-        self.ai_check.setToolTip("发送截图、识别文字和部分候选原文到模型设置中的服务。" if model_ready else "请先在主界面的模型设置中配置服务。")
-        settings.addWidget(self.ai_check)
-        ai_note = QLabel("将截图和候选原文发送至已配置服务" if model_ready else "尚未配置模型，可在主界面设置")
-        ai_note.setObjectName("hint")
-        settings.addWidget(ai_note)
         layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.start_button = buttons.button(QDialogButtonBox.Ok)
@@ -163,12 +156,10 @@ class DeveloperImportDialog(QDialog):
     def options(self):
         options = {"developer": True, "reviewer": self.reviewer_edit.text().strip(),
                    "reference": self.reference_edit.text() or None, "ocr": self.ocr_check.isChecked()}
-        if self.ocr_backend.currentData() != "windows":
+        if options["ocr"] and self.ocr_backend.currentData() != "windows":
             options["ocr_backend"] = self.ocr_backend.currentData()
         if self.content_mode.currentData() != "both":
             options["content_mode"] = self.content_mode.currentData()
-        if self.ai_check.isChecked():
-            options["ai"] = True
         if options["reference"] and self.reference_pages.isChecked():
             options["reference_pages"] = True
         return options

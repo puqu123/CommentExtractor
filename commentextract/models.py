@@ -7,6 +7,25 @@ from dataclasses import replace
 from typing import List, Optional
 
 HEADERS = ["意见编号", "文件名", "位置", "对应原文／内容", "上下文截图", "评审人", "评审意见", "是否接受", "回复人", "回复内容"]
+MANUAL_FIELDS = ("修改人", "修改情况", "分类", "细分", "备注")
+TRACKING_FIELDS = ("序号", "评审人", "问题描述", *MANUAL_FIELDS)
+FIELD_NAMES = set(HEADERS).union(TRACKING_FIELDS)
+
+
+def valid_fields(fields):
+    return (isinstance(fields, (tuple, list)) and bool(fields)
+            and all(isinstance(f, str) and f in FIELD_NAMES for f in fields)
+            and len(set(fields)) == len(fields)
+            and not {"评审意见", "问题描述"}.issubset(fields))
+
+
+def field_values(issue, filename, fields, number):
+    values = dict(zip(HEADERS, issue.values(filename)))
+    values["序号"] = number
+    values["问题描述"] = values["评审意见"]
+    return [values.get(name, "") for name in fields]
+
+
 ACCEPTANCE_COLUMN = HEADERS.index("是否接受")
 CONTEXT_COLUMN = HEADERS.index("对应原文／内容")
 SCREENSHOT_COLUMN = HEADERS.index("上下文截图")
@@ -19,6 +38,8 @@ class Screenshot:
     name: str
     data: bytes
     ocr_text: str = ""
+    navigation_title: str = ""
+    focus_text: str = ""
 
 
 @dataclass

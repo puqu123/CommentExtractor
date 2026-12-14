@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .extract import extract_file
-from .models import ACCEPTANCE, ACCEPTANCE_COLUMN, CONTEXT_COLUMN, SCREENSHOT_COLUMN, HEADERS
+from .models import ACCEPTANCE, HEADERS, field_values
+from .field_dialog import FieldDialog, saved_fields
 from .merge import merge_results, suggest_group_name
 from .ui import build_ui, app_icon
 from .dialogs import choose_files, choose_directory, choose_summary_file
@@ -114,6 +115,7 @@ class Worker(QThread):
         self.scope_label = "全部文件"
         self.output_filename = output_filename
         self.content_mode = content_mode
+        self.fields = tuple(getattr(parent, "fields", HEADERS))
 
     def run(self):
         for index, item in enumerate(self.items):
@@ -126,9 +128,14 @@ class Worker(QThread):
             try:
                 if self.output:
                     from .export import export_result
-                    target = str(export_result(item, self.output, filename=self.output_filename, content_mode=self.content_mode)
-                                 if self.output_filename or self.content_mode != "both" else export_result(item, self.output))
-                    self.exported_issue_ids.update(self.tracked_issue_ids.get(id(item), {id(issue) for issue in item.issues}))
+                    options = {}
+                    if self.output_filename or self.content_mode != "both":
+                        options.update(filename=self.output_filename, content_mode=self.content_mode)
+                    if self.fields != tuple(HEADERS):
+                        options["fields"] = self.fields
+                    target = str(export_result(item, self.output, **options))
+                    if "是否接受" in self.fields:
+                        self.exported_issue_ids.update(self.tracked_issue_ids.get(id(item), {id(issue) for issue in item.issues}))
                     self.exported.emit(target)
                     self.records.append(f"导出成功：{item.source}\n  → {target}")
                 else:
@@ -163,10 +170,12 @@ class MainWindow(QMainWindow):
         self.diagnostic_events = []
         self.dirty_issue_ids = set()
         build_ui(self, AcceptanceDelegate)
+        self.fields = tuple(HEADERS)
+        self.acceptance_delegate = self.table.itemDelegateForColumn(HEADERS.index("是否接受"))
+        self.fields_button.clicked.connect(self.choose_fields)
         self.add_button.clicked.connect(self.choose_files)
         self.folder_button.clicked.connect(self.choose_folder)
         self.developer_button.clicked.connect(self.choose_developer)
-        self.model_button.clicked.connect(self.show_model_settings)
         self.clear_button.clicked.connect(self.clear_files)
         self.remove_checked_button.clicked.connect(self.remove_checked_files)
         self.summary_export_button.clicked.connect(self.export_summary)
@@ -176,14 +185,41 @@ class MainWindow(QMainWindow):
         self.file_list.itemSelectionChanged.connect(self.update_counts)
         self.file_list.itemChanged.connect(lambda _item: self.update_counts())
         self.select_all_box.stateChanged.connect(self.toggle_all_files)
-        self.table.cellDoubleClicked.connect(lambda row, column: self.open_cell_text(row, column) if column != SCREENSHOT_COLUMN else None)
-        self.table.cellClicked.connect(lambda row, column: self.open_cell_text(row, column) if column == SCREENSHOT_COLUMN else None)
+        self.table.cellDoubleClicked.connect(lambda row, column: self.open_cell_text(row, column) if self.fields[column] != "上下文截图" else None)
+        self.table.cellClicked.connect(lambda row, column: self.open_cell_text(row, column) if self.fields[column] == "上下文截图" else None)
         self.table.itemChanged.connect(self.item_changed)
         self.search.textChanged.connect(self.filter_rows)
         self.acceptance_filter.currentTextChanged.connect(self.filter_rows)
         self.report_button.clicked.connect(self.show_report)
         self.open_output_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_output))))
+        self.apply_fields(saved_fields())
         self.update_counts()
+
+    def choose_fields(self):
+        dialog = FieldDialog(self.fields, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.apply_fields(dialog.fields)
+        dialog.deleteLater()
+
+    def apply_fields(self, fields):
+        if "是否接受" in self.fields:
+            self.table.setItemDelegateForColumn(self.fields.index("是否接受"), None)
+        self.fields = tuple(fields)
+        self.table.setRowCount(0)
+        self.table.setColumnCount(len(fields))
+        self.table.setHorizontalHeaderLabels(fields)
+        widths = dict(zip(HEADERS, [86, 145, 200, 145, 110, 85, 245, 106, 105, 240]))
+        widths.update({"问题描述": 340, "备注": 210, "序号": 64})
+        for i, name in enumerate(fields):
+            self.table.setColumnHidden(i, False)
+            self.table.setColumnWidth(i, widths.get(name, 100))
+            if name == "上下文截图":
+                self.table.setColumnHidden(i, True)
+            if name == "是否接受":
+                self.table.setItemDelegateForColumn(i, self.acceptance_delegate)
+        self.acceptance_filter.setCurrentIndex(0)
+        self.acceptance_filter.setVisible("是否接受" in fields)
+        self.show_result()
 
     def busy(self):
         return self.worker is not None
@@ -231,7 +267,7 @@ class MainWindow(QMainWindow):
         self.update_counts()
 
     def set_busy(self, busy):
-        for widget in [self.add_button, self.folder_button, self.developer_button, self.clear_button,
+        for widget in [self.add_button, self.folder_button, self.developer_button, self.clear_button, self.fields_button,
                        self.summary_export_button, self.separate_export_button, self.table, self.file_list]:
             widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
@@ -253,10 +289,6 @@ class MainWindow(QMainWindow):
         if chosen:
             paths, options = chosen
             self.add_files(paths, options=options)
-
-    def show_model_settings(self):
-        from .model_dialog import ModelSettingsDialog
-        ModelSettingsDialog(self).exec()
 
     def add_files(self, paths, options=None):
         if self.busy():
@@ -436,14 +468,15 @@ class MainWindow(QMainWindow):
         self.file_title.setText((result.source.stem if result.sources else result.source.name) if result else "等待添加文件")
         self.file_title.setToolTip(str(result.source) if result else "")
         if result:
-            self.table.setColumnHidden(SCREENSHOT_COLUMN, not any(issue.screenshots for issue in result.issues))
+            if "上下文截图" in self.fields:
+                self.table.setColumnHidden(self.fields.index("上下文截图"), not any(issue.screenshots for issue in result.issues))
             self.table.setRowCount(len(result.issues))
             for row, issue in enumerate(result.issues):
-                for column, value in enumerate(issue.values(result.source.name)):
-                    item = QTableWidgetItem(content_preview(str(value)) if column == CONTEXT_COLUMN else str(value))
+                for column, value in enumerate(field_values(issue, result.source.name, self.fields, row+1)):
+                    item = QTableWidgetItem(content_preview(str(value)) if self.fields[column] == "对应原文／内容" else str(value))
                     item.setTextAlignment(Qt.AlignLeft | Qt.AlignTop)
                     item.setToolTip(str(value))
-                    if column != ACCEPTANCE_COLUMN:
+                    if self.fields[column] != "是否接受":
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     self.table.setItem(row, column, item)
             notices = [result.error] if result.error else list(dict.fromkeys(result.warnings))
@@ -466,7 +499,7 @@ class MainWindow(QMainWindow):
         for row in range(self.table.rowCount()):
             result = self.current_result()
             content = " ".join(str(v) for v in result.issues[row].values(result.source.name))
-            value = self.table.item(row, ACCEPTANCE_COLUMN).text()
+            value = result.issues[row].acceptance
             matches = acceptance == "全部接受情况" or value == ("" if acceptance == "未填写" else acceptance)
             self.table.setRowHidden(row, query not in content.casefold() or not matches)
 
@@ -478,15 +511,15 @@ class MainWindow(QMainWindow):
             return
         issue = result.issues[item.row()]
         value = item.text()
-        if item.column() != ACCEPTANCE_COLUMN:
+        if self.fields[item.column()] != "是否接受":
             # Also reject programmatic writes/paste paths, rather than relying
             # solely on the view's read-only flags.
             self.loading = True
-            original = str(issue.values(result.source.name)[item.column()])
-            item.setText(content_preview(original) if item.column() == CONTEXT_COLUMN else original)
+            original = str(field_values(issue, result.source.name, self.fields, item.row()+1)[item.column()])
+            item.setText(content_preview(original) if self.fields[item.column()] == "对应原文／内容" else original)
             self.loading = False
             return
-        if item.column() == ACCEPTANCE_COLUMN:
+        if self.fields[item.column()] == "是否接受":
             if value not in ACCEPTANCE:
                 self.loading = True
                 item.setText(issue.acceptance)
@@ -503,22 +536,22 @@ class MainWindow(QMainWindow):
 
     def open_cell_text(self, row, column):
         result = self.current_result()
-        if not result or not 0 <= row < len(result.issues) or column == ACCEPTANCE_COLUMN:
+        if not result or not 0 <= row < len(result.issues):
             return
-        if not 0 <= column < len(HEADERS):
+        if not 0 <= column < len(self.fields) or self.fields[column] == "是否接受":
             return
         issue = result.issues[row]
         dialog = QDialog(self)
         dialog.setObjectName("cellTextDialog")
         dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.setWindowTitle(f"{HEADERS[column]} · {issue.id} · {(issue.source or result.source).name}")
+        dialog.setWindowTitle(f"{self.fields[column]} · {issue.id} · {(issue.source or result.source).name}")
         dialog.resize(820, 520)
         layout = QVBoxLayout(dialog)
         text = QPlainTextEdit()
         text.setReadOnly(True)
-        text.setPlainText(str(issue.values(result.source.name)[column]))
+        text.setPlainText(str(field_values(issue, result.source.name, self.fields, row+1)[column]))
         layout.addWidget(text)
-        if column == HEADERS.index("上下文截图") and issue.screenshots:
+        if self.fields[column] == "上下文截图" and issue.screenshots:
             from PySide6.QtCore import QTemporaryDir
             from PySide6.QtGui import QPixmap
             from PySide6.QtWidgets import QLabel, QScrollArea, QWidget

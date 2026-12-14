@@ -46,6 +46,8 @@ def test_native_pickers_choose_roles_and_cancel_keeps_selection(application, tmp
     dialog.select_reviews()  # Cancel leaves the previous reviews intact.
     assert dialog.review_files == reviews
     dialog.reviewer_edit.setText("开发甲")
+    assert dialog.reference_pages.isChecked()
+    dialog.reference_pages.setChecked(False)
     dialog.ocr_check.setChecked(False)
     assert dialog.options() == {"developer": True, "reviewer": "开发甲", "reference": reference, "ocr": False}
     dialog.reference_pages.setChecked(True)
@@ -67,3 +69,18 @@ def test_reference_cannot_be_same_file_and_is_optional(application, tmp_path, mo
     dialog.accept()
     assert dialog.result() == QDialog.Accepted
     assert dialog.options()["reference"] is None
+
+
+def test_local_only_default_with_addon(application, monkeypatch):
+    from commentextract.app import MainWindow
+    monkeypatch.setattr("commentextract.ocr_addon.rapidocr_status", lambda: (True, "已就绪"))
+    monkeypatch.setattr("commentextract.model_settings.load_settings", lambda: pytest.fail("读取了模型配置"))
+    window = MainWindow()
+    dialog = DeveloperImportDialog(window)
+    assert not hasattr(window, "model_button") and not hasattr(dialog, "ai_check")
+    assert "ai" not in dialog.options() and dialog.options()["ocr_backend"] == "rapidocr"
+    assert "reference_pages" not in dialog.options()
+    dialog.ocr_backend.setCurrentIndex(0)
+    assert dialog.options().get("ocr_backend", "windows") == "windows"
+    dialog.close()
+    window.close()

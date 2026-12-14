@@ -60,7 +60,8 @@ def test_numbered_review_images_continuation_and_reference(tmp_path, monkeypatch
     assert first.location == "3.2 接口设计"
     assert "补充意见" in first.text
     assert len(first.screenshots) == 2
-    assert "匹配到的原文" in first.context
+    assert first.context == "接口响应时间不超过 2 秒，并记录处理结果。"
+    assert second.context == ""
     assert "截图识别：表 2-1" in second.location
     assert third.location.startswith("位置未确定")
     assert not third.screenshots
@@ -205,7 +206,7 @@ def test_table_cell_and_figure_number_resolve_to_original_captions(tmp_path, mon
     result = extract_file(make_review(tmp_path / "review.docx"), developer=True, reference=reference)
     assert not result.error
     assert result.issues[0].root.location.splitlines() == [
-        "3.2 参数配置 · 表 3-1 接口参数",
-        "3.2 参数配置 · 图 3-2 系统架构",
+        "1、3.2 参数配置 > 表 3-1 接口参数",
+        "2、3.2 参数配置 > 图 3-2 系统架构",
     ]
     assert result.issues[1].root.location == "位置未确定（见截图）"
