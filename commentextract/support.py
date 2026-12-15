@@ -249,7 +249,9 @@ def support_report(results, events=()):
                 lines.append(f"  {code}：{MESSAGES[code]}（{_count(count)} 项）")
         word_layout = data.get("word_layout", {})
         if isinstance(word_layout, dict) and word_layout:
-            if word_layout.get("status") == "ok":
+            if word_layout.get("status") == "comments":
+                lines.append(f"  Word 批注页码获取成功 {_count(word_layout.get('with_page'))}/{_count(word_layout.get('total'))} 条")
+            elif word_layout.get("status") == "ok":
                 lines.append("  Word 页码诊断：返回段落 " + str(_count(word_layout.get("layout_rows"))) +
                              "；含页码 " + str(_count(word_layout.get("layout_pages"))) +
                              "；截图锚点 " + str(_count(word_layout.get("anchors"))) +

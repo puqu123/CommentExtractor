@@ -52,7 +52,7 @@ def check_case(case, output, exporter=None):
                 assert exported_text(row, column) == value, f"Excel 第{row}行第{column}列未完整保留文字"
             if "context" in expected:
                 assert exported_text(row, 4) == expected["context"], f"Excel 第{row}行未完整保留对应内容"
-            expected_reply = "\n\n".join(f"{i}. {author or '未署名'}：{body}" for i, (author, body) in enumerate(expected.get("replies", []), 1))
+            expected_reply = "\n\n".join(body for _, body in expected.get("replies", []))
             assert exported_text(row, 10) == expected_reply
             assert sheet.cell(row, 8).value is None, "不应自动填写是否接受"
     finally:

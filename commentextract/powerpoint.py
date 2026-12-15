@@ -58,12 +58,20 @@ def read_powerpoint(path, warnings):
                             # Classic idx is unique per author, not per slide.
                             key = attr(node, "id") or (attr(node, "authorId") + ":" + attr(node, "idx"))
                             cid = target + "#" + key
+                            parent_id = parent
+                            if not parent and attr(node, "idx"):
+                                # Classic PowerPoint stores replies as siblings with a p15 link.
+                                for info in elements(node, "threadingInfo"):
+                                    link = next(iter(elements(info, "parentCm")), None)
+                                    if link is not None and attr(link, "authorId") and attr(link, "idx"):
+                                        parent_id = target + "#" + attr(link, "authorId") + ":" + attr(link, "idx")
+                                        break
                             body = next((n for n in node if local(n.tag) in {"text", "txBody"}), None)
                             content = text(body) if body is not None else ""
                             if body is None:
                                 warnings.append(f"{target} 批注 {key} 缺少文字，仍保留记录。")
                             result.append(Comment(cid, authors.get(attr(node, "authorId"), ""), content,
-                                                  parent, location))
+                                                  parent_id, location))
                             for child in node:
                                 if local(child.tag) == "replyLst":
                                     collect(child, cid)

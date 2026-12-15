@@ -20,8 +20,8 @@ def sample(tmp_path):
 
 
 def test_simple_hierarchy_keeps_real_numbers():
-    assert display_path("第1章 A > 1.1B > 1.1.1 C") == "第1章 A > B > C"
-    assert display_path("第1章 A > 2D 图形 > 图 1-2 说明") == "第1章 A > 2D 图形 > 图 1-2 说明"
+    assert display_path("第1章 A > 1.1B > 1.1.1 C") == "A > B > C"
+    assert display_path("第1章 A > 2D 图形 > 图 1-2 说明") == "A > 2D 图形 > 图 1-2 说明"
 
 
 def test_tracking_preview_and_export(tmp_path, monkeypatch):

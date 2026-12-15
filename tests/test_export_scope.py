@@ -114,7 +114,7 @@ def test_summary_exports_only_checked_files_without_replacing_input_list(window,
     sheet = workbook["评审汇总"]
     assert sheet.max_row == 3
     assert [sheet.cell(row, 2).value for row in (2, 3)] == [w.results[i].source.name for i in (0, 2)]
-    assert all("答复人乙" in sheet.cell(row, 10).value for row in (2, 3))
+    assert all(sheet.cell(row, 9).value == "答复人乙" and "答复人乙" not in sheet.cell(row, 10).value for row in (2, 3))
     assert any(row[0].value == "汇总源文件数" and row[1].value == 2 for row in workbook["提取报告"])
     workbook.close()
 

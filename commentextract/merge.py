@@ -26,6 +26,7 @@ def merge_results(results, name):
                                  for source in (result.sources or [result.source])))
     # This path names the export group only. Each issue keeps its real source.
     merged = Extraction(results[0].source.parent / (name + ".review"), sources=sources)
+    merged.page_report = "\n".join(f"{r.source.name}：{r.page_report}" for r in results if r.page_report)
     for result in results:
         merged.warnings.extend(f"{result.source.name}：{warning}" for warning in result.warnings)
         for issue in result.issues:

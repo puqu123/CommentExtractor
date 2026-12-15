@@ -105,9 +105,15 @@ def paragraph_records(package, document, warnings=None, *, skip_toc=False):
     return records
 
 
+def chapter_title(title):
+    """Keep a bare chapter number if it is the only available locator."""
+    return re.sub(r"^第\s*[\d一二三四五六七八九十百零〇两]+\s*章\s*(?=\S)", "", title)
+
+
 def display_path(title):
-    """Drop subsection numbers only for display, preserving the matching keys."""
+    """Remove numbering for display only, preserving the matching keys."""
     parts = title.split(" > ")
+    parts[0] = chapter_title(parts[0])
     for index in range(1, len(parts)):
         parts[index] = re.sub(r"^(?:\d+(?:[.．]\d+)+[、.．]?|第[\d一二三四五六七八九十百]+节)\s*(?=[^\W\d_])",
                               "", parts[index])

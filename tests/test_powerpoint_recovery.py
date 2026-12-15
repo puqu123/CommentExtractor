@@ -3,6 +3,23 @@ from commentextract.models import Comment, group_comments
 from .samples import A, P, PC, make_powerpoint, patch_zip
 
 
+def test_classic_thread_uses_parent_author_and_index_even_out_of_order(tmp_path):
+    path = make_powerpoint(tmp_path / "thread.pptx")
+    comments = f'''<p:cmLst xmlns:p="{P}" xmlns:p15="http://schemas.microsoft.com/office/powerpoint/2012/main">
+        <p:cm authorId="1" idx="1"><p:text>不采纳</p:text>
+          <p:extLst><p:ext><p15:threadingInfo><p15:parentCm authorId="0" idx="1"/>
+          </p15:threadingInfo></p:ext></p:extLst></p:cm>
+        <p:cm authorId="0" idx="1"><p:text>销售业务要sales business么</p:text></p:cm>
+        <p:cm authorId="1" idx="2"><p:text>独立意见</p:text></p:cm>
+    </p:cmLst>'''
+    authors = f'<p:cmAuthorLst xmlns:p="{P}"><p:cmAuthor id="0" name="Administrator"/><p:cmAuthor id="1" name="王焕"/></p:cmAuthorLst>'
+    patch_zip(path, {"ppt/comments/comment1.xml": comments, "ppt/commentAuthors.xml": authors})
+    result = extract_file(path)
+    assert len(result.issues) == 2
+    assert result.issues[0].values()[5:] == ["Administrator", "销售业务要sales business么", "", "王焕", "不采纳"]
+    assert result.issues[1].root.text == "独立意见"
+
+
 def test_classic_same_index_different_authors_is_valid(tmp_path):
     path = make_powerpoint(tmp_path / "two-authors.pptx")
     comments = f'<p:cmLst xmlns:p="{P}"><p:cm authorId="0" idx="1"><p:text>意见甲</p:text></p:cm><p:cm authorId="1" idx="1"><p:text>意见乙</p:text></p:cm></p:cmLst>'

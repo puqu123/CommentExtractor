@@ -45,6 +45,7 @@ def read_word(path, warnings):
                 except Exception as exc:
                     warnings.append(f"回复关系信息无法读取：{type(exc).__name__}：{exc}；全部批注文字按独立意见保留，请核对回复归属。")
             anchors = {}
+            order = {}
             for part in documents:
                 try:
                     document = package.xml(part)
@@ -64,6 +65,8 @@ def read_word(path, warnings):
                             value.append("\n")
                     if tag == "commentRangeStart":
                         cid = attr(node, "id")
+                        if part == "word/document.xml":
+                            order.setdefault(cid, len(order))
                         active[cid] = []
                         locations[cid] = (heading, paragraph_text)
                     elif tag == "commentRangeEnd":
@@ -97,5 +100,5 @@ def read_word(path, warnings):
                         warnings.append("批注图片引用无法解析，已保留可读文字，请核对原图。")
                 comments.append(Comment(prefix + cid, attr(node, "author"), text(node),
                                         prefix + parents[cid] if cid in parents else None,
-                                        location, context, pictures))
+                                        location, context, pictures, anchor_order=order.get(cid)))
     return comments

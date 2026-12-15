@@ -8,7 +8,7 @@ from .support import Collector, absolute_path, exception_details
 SUPPORTED = {".doc", ".docx", ".xlsx", ".pptx"}
 
 
-def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True, progress=None, word_pages=False,
+def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True, progress=None, word_pages=True,
                  reference_pages=False, ocr_backend="windows", ai=False) -> Extraction:
     source = absolute_path(path)
     result = Extraction(source)
@@ -79,19 +79,28 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
             from .word_layout import read_layout, add_pages
             stage(90, "通过 Microsoft Word 读取排版页码")
             try:
-                if not layout:
+                if source.suffix.lower() != ".doc":
                     layout, _, read_comments = read_layout(source, include_comments=True)
-                    if read_comments:
-                        word_comments = read_comments
+                    word_comments = read_comments
+                if getattr(word_comments, "reason", ""):
+                    result.warnings.append(word_comments.reason + " 已保留提取内容及已读取的页码。")
                 if word_comments:
                     from .word_layout import apply_word_comment_positions
-                    ordinary_comments = [comment for issue in result.issues
-                                         for comment in [issue.root] + issue.replies]
+                    ordinary_comments = [issue.root for issue in result.issues]
                     apply_word_comment_positions(ordinary_comments, word_comments)
                 for issue in result.issues:
                     issue.root.location = add_pages(issue.root.location, issue.root.context, layout)
-            except (RuntimeError, OSError) as exc:
+            except Exception as exc:
                 result.warnings.append(str(exc) + " 已保留提取内容及标题定位。")
+                for issue in result.issues:
+                    issue.root.location = add_pages(issue.root.location, issue.root.context, [])
+            from .word_layout import PAGE_SUFFIX
+            total = len(result.issues)
+            success = sum(bool(PAGE_SUFFIX.search(issue.root.location)) for issue in result.issues)
+            diagnostic.word_layout.update(status="comments", total=total, with_page=success)
+            result.page_report = f"Word 批注页码获取成功 {success}/{total} 条"
+            if success < total:
+                result.warnings.append(f"有 {total - success} 条主批注未能确认页码，已保留批注及回复。")
         result.warnings = list(dict.fromkeys(result.warnings))
     except Exception as exc:
         diagnostic.error = exception_details(exc)

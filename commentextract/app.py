@@ -394,6 +394,8 @@ class MainWindow(QMainWindow):
             sources = result.sources or [result.source]
             lines.append(f"{result.source.name}：{result.error or str(len(result.issues)) + ' 条意见'}")
             lines.extend("  来源：" + str(p) for p in sources)
+            if result.page_report:
+                lines.append(result.page_report)
             lines.extend("  提示：" + warning for warning in dict.fromkeys(result.warnings))
         return "\n\n".join(lines)
 
@@ -479,6 +481,11 @@ class MainWindow(QMainWindow):
                     if self.fields[column] != "是否接受":
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     self.table.setItem(row, column, item)
+                    if self.fields[column] == "位置" and "\n" in value:
+                        width = max(40, self.table.columnWidth(column) - 12)
+                        height = self.table.fontMetrics().boundingRect(
+                            0, 0, width, 10000, Qt.TextWordWrap | Qt.TextWrapAnywhere, value).height()
+                        self.table.setRowHeight(row, max(self.table.rowHeight(row), height + 14))
             notices = [result.error] if result.error else list(dict.fromkeys(result.warnings))
             if result.error:
                 message = "提取失败，具体原因见“处理记录”。"

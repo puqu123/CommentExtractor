@@ -8,13 +8,13 @@ from difflib import SequenceMatcher
 
 from .models import Comment, Screenshot, IMAGE_EXTENSIONS
 from .ooxml import Package, attr, elements, local, text
-from .word_locations import display_path, excerpt, paragraph_records
+from .word_locations import chapter_title, display_path, excerpt, paragraph_records
 
 NUMBER = re.compile(r"^\s*(?:\d{1,3}[、．.](?!\d)|[（(]\d{1,3}[）)]|\d{1,3}[）)])\s*(.*)", re.S)
 PAGE = re.compile(r"(?:第\s*(\d(?:[ \t]*\d){0,4})\s*页|\b(?:page|p\.)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d)|(?:页码|页号)[ \t]*[:：]?[ \t]*(\d(?:[ \t]*\d){0,4})(?!\d))", re.I)
 CAPTION = re.compile(
     r"^(图|表|figure|fig\.?|table)\s*(\d+(?:[-.]\d+)*)(?![\d.-])"
-    r"(?=$|[\s:、\u3400-\u9fff])[\s:、]*(.*)", re.I
+    r"(?=$|[\s:、a-z\u3400-\u9fff])[\s:、]*(.*)", re.I
 )
 HEADING = re.compile(
     r"^(?:第[一二三四五六七八九十百\d]+[章节]|\d+(?:\.\d+){0,5}[、.]?)"
@@ -187,7 +187,7 @@ def reference_title_matches(value, reference):
         if not exact and "" not in keys[key]:
             uncertain = True
         captions.extend(exact or [record for record, _ in candidates])
-    if captions:
+    if keys:
         return captions, uncertain
     lines = [normalized(line) for line in value.splitlines()
              if not PAGE.fullmatch(line.strip()) and not caption_key(line) and line.strip()]
@@ -330,6 +330,9 @@ def screenshot_lines(value):
     # Some OCR engines put the label and the number in separate text boxes.
     value = re.sub(r"(?im)^(图|表|figure|fig\.?|table)[ \t]*\r?\n(?=\s*\d)", r"\1 ", value)
     lines = [normalize_ocr_line(line) for line in value.splitlines() if line.strip()]
+    for i in range(len(lines) - 1, 0, -1):
+        if caption_key(lines[i-1]) and re.fullmatch(r"\([^()]{1,20}\)", lines[i]):
+            lines[i-1] += lines.pop(i)
     # Ignore references even when OCR wrapped the referenced title to the next line.
     lines = [line for i, line in enumerate(lines) if not SEE_ALSO.search(line)
              and not (i and SEE_ALSO.search(lines[i-1]) and
@@ -337,20 +340,57 @@ def screenshot_lines(value):
     return lines
 
 
+def section_clues(lines):
+    """Keep decimal section numbers even when OCR split the title into another box."""
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"\d{1,3}(?:\.\d+)+", line) and i + 1 < len(lines):
+            line += " " + lines[i + 1]
+        match = SECTION.fullmatch(line)
+        if (match and "." in match[1] and not re.search(r"(?:详见|参见|所示|所列)", line)
+                and not re.fullmatch(r"(?:[munpμkMGT]?(?:V|A|Hz|s|W|F|Ω|m)|dB|版本|秒|毫秒)", match[2])):
+            yield match[1], match[2].strip()
+
+
+def section_record(number, title, reference):
+    numbered, plain = [], []
+    for record in reference:
+        if record[2] is None or record[2] >= 9:
+            continue
+        label = normalize_ocr_line(record[1].rsplit(" > ", 1)[-1])
+        match = SECTION.fullmatch(label)
+        if match and match[1] == number:
+            numbered.append((record, normalized(match[2])))
+        elif not match and normalized(label) == normalized(title):
+            plain.append(record)
+    exact = [r for r, key in numbered if key == normalized(title)]
+    if len(exact) == 1:
+        return exact[0]
+    if len(numbered) == 1:
+        record, key = numbered[0]
+        if key and (normalized(title).startswith(key) or key.startswith(normalized(title))):
+            return record
+    if not numbered and len(plain) == 1:
+        return plain[0]
+
+
+def compact_location(line):
+    return re.sub(r" > (?:操作步骤|前提条件|注意事项|操作说明|相关操作|后续操作)(?=（第 |（页码未获取）|（待核对）|$)", "", line)
+
+
 def match_screenshot(lines, reference, table_notes, chapters):
     value = "\n".join(lines)
-    scope = numbered_scope(lines, reference)
+    has_caption = any(caption_key(line) for line in lines)
+    scope = None if has_caption else numbered_scope(lines, reference)
     if scope:
         heading, reference, number = scope
-        if "." not in number and not any(caption_key(line) for line in lines):
+        if "." not in number:
             body, approximate = reference_matches(value, reference)
             label = heading[1].rsplit(" > ", 1)[-1]
-            if not SECTION.fullmatch(label) and (body or any(
-                    line.startswith(number + ".") for line in lines)):
-                label = f"第{number}章 {label}"
-            chapters[heading[1]] = (heading, label)
+            chapters[heading[1]] = (heading, chapter_title(label))
             return [heading], False, body or [heading]
     titles, title_approximate = reference_title_matches(value, reference)
+    if has_caption and not titles:
+        return [], False, []
     cells = table_matches(value, reference, table_notes) if table_notes else []
     if any(caption_key(record[0]) for record in titles):
         # Use the matched row's page for a table spanning multiple pages.
@@ -392,6 +432,9 @@ def match_review_image(image, lines, reference, table_notes, chapters):
                     ids = {id(r) for r in scope[1]}
                     found = [r for r in found if id(r) in ids] or found
                 return found, approx, found
+
+    if any(caption_key(line) for line in lines):
+        return match_screenshot(lines, reference, table_notes, chapters)
 
     if scope:
         heading, section, _ = scope
@@ -549,17 +592,34 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
         results = []
         for image in comment.screenshots:
             lines = screenshot_lines(image.ocr_text)
+            clues = list(dict.fromkeys(section_clues(lines)))
+            # A chapter opener covers its own list of subsections.
+            opener = numbered_scope(lines, reference_records) if clues else None
+            if clues and not (opener and "." not in opener[2]):
+                for number, title in clues:
+                    record = section_record(number, title, reference_records)
+                    label = f"{number} {title}"
+                    if record:
+                        leaf = record[1].rsplit(" > ", 1)[-1]
+                        if SECTION.fullmatch(normalize_ocr_line(leaf)):
+                            label = leaf
+                        body, _ = reference_matches("\n".join(lines), [
+                            r for r in reference_records if r[1] == record[1]])
+                        results.append(([record], False, lines, body or [record], label))
+                    else:
+                        results.append(([], False, [label], [], label))
+                continue
             figures = reference_figures.get(sha256(image.data).digest()) if reference_figures else None
-            if figures:
+            if figures and not any(caption_key(line) for line in lines):
                 matches, approximate = unique_records(figures), False
                 contexts = matches
             else:
                 matches, approximate, contexts = match_review_image(
                     image, lines, reference_records, reference_captions, chapters)
-            results.append((matches, approximate, lines, contexts))
+            results.append((matches, approximate, lines, contexts, ""))
         # Resolve every image first so a chapter opener can also cover a
         # preceding detail screenshot. Keep distinct figures and tables.
-        for matches, approximate, lines, contexts in results:
+        for matches, approximate, lines, contexts, section in results:
             # A repeated excerpt can be disambiguated by a chapter opener in
             # the same review. Do not discard distinct text or named objects.
             if chapters and len(matches) > 1 and all(
@@ -577,8 +637,8 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
             for record in matches:
                 paragraph, title, _ = record
                 caption = reference_captions.get(id(record))
-                location = anchor_title(caption[0] if caption else paragraph, title)
-                if not caption and not caption_key(paragraph):
+                location = section or anchor_title(caption[0] if caption else paragraph, title)
+                if not section and not caption and not caption_key(paragraph):
                     for path, (heading, label) in chapters.items():
                         if title == path or title.startswith(path + " > "):
                             record, location = heading, label
@@ -599,6 +659,8 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                     locations["位置未确定（见截图）"] = False
         lines = [location + ("（待核对）" if approximate else "")
                  for location, approximate in locations.items()]
+        if len(lines) > 1:
+            lines = list(dict.fromkeys(compact_location(line) for line in lines))
         if len(lines) > 1:
             lines = [f"{index}、{line}" for index, line in enumerate(lines, 1)]
         comment.location = "\n".join(lines) or "位置未确定"

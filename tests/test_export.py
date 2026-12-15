@@ -29,8 +29,8 @@ def test_export_schema_validation_and_unique_names(tmp_path):
     validation = list(sheet.data_validations.dataValidation)[0]
     assert validation.formula1 == '"是,否,重复"'
     assert validation.showErrorMessage
-    assert "答复人乙" in sheet["J2"].value
-    assert "补充测试环境和并发数量" in sheet["J2"].value
+    assert sheet["I2"].value == "答复人乙"
+    assert sheet["J2"].value == "接受，将补充测试环境和并发数量。"
     workbook.close()
 
 

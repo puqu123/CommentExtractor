@@ -1,0 +1,93 @@
+import json
+from types import SimpleNamespace
+from subprocess import TimeoutExpired
+
+from docx import Document
+from openpyxl import load_workbook
+
+from commentextract import word_layout
+from commentextract.extract import extract_file
+from commentextract.export import export_result
+from commentextract.models import Comment
+from .samples import make_word
+
+
+def test_timeout_keeps_completed_rows_and_all_comments(tmp_path, monkeypatch):
+    source = tmp_path / "sample.docx"
+    doc = Document()
+    for label in ("甲", "乙", "丙"):
+        run = doc.add_paragraph().add_run("相同选区")
+        doc.add_comment(run, "核对" + label, "评审")
+    doc.save(source)
+
+    def interrupted(command, env, path, output, include_comments):
+        row = dict(scope="相同选区", text="核对乙", author="评审", start_page=9, end_page=9)
+        output.with_suffix(".json.rows").write_bytes(json.dumps(row).encode() + b'\n{"text":"\xe4')
+        raise RuntimeError("读取批注选区页码超时")
+
+    monkeypatch.setattr(word_layout, "_run_word", interrupted)
+    result = extract_file(source)
+    assert not result.error and "1/3" in result.page_report
+    assert any("超时" in w for w in result.warnings)
+    wb = load_workbook(export_result(result, tmp_path / "out"))
+    rows = list(wb.active.values)[1:]
+    assert [r[6] for r in rows] == ["核对甲", "核对乙", "核对丙"]
+    assert [r[2].split("（")[-1] for r in rows] == ["页码未获取）", "第 9 页）", "页码未获取）"]
+    assert ("页码统计", result.page_report) in list(wb.worksheets[1].values)
+    wb.close()
+
+
+def test_word_start_failure_keeps_thread(tmp_path, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("启动 Microsoft Word 失败")
+    monkeypatch.setattr(word_layout, "_run_word", fail)
+    result = extract_file(make_word(tmp_path / "review.docx"))
+    assert not result.error and "0/1" in result.page_report
+    assert result.issues[0].replies[0].text == "接受，将补充测试环境和并发数量。"
+    assert any("启动 Microsoft Word 失败" in w for w in result.warnings)
+
+
+def test_identical_comments_use_anchor_order_only_when_complete():
+    comments = [Comment(str(i), "甲", "核对", context="重复", anchor_order=i) for i in (2, 1)]
+    rows = [dict(author="甲", text="核对", scope="重复", start=p*20, start_page=p, end_page=p)
+            for p in (4, 7)]
+    word_layout.apply_word_comment_positions(comments, rows[:1])
+    assert not any(c.location for c in comments)
+    word_layout.apply_word_comment_positions(comments, rows)
+    assert [c.location[-6:] for c in comments] == ["第 7 页）", "第 4 页）"]
+
+
+def test_only_stalled_word_times_out(tmp_path, monkeypatch):
+    output = tmp_path / "layout.json"
+    source = tmp_path / "input.doc"
+    source.write_bytes(b"fixture")
+    output.with_suffix(".json.stage").write_text("COMMENTS")
+    clock = SimpleNamespace(now=0)
+
+    class Worker:
+        def wait(self, timeout):
+            clock.now += 80
+            if clock.now <= 240:
+                with output.with_suffix(".json.rows").open("ab") as stream:
+                    stream.write(b"{}\n")
+            raise TimeoutExpired("test", timeout)
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            clock.stopped = clock.now
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    import pytest
+    monkeypatch.setattr(word_layout, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(word_layout, "subprocess", SimpleNamespace(
+        Popen=lambda *a, **kw: Worker(), DEVNULL=-3, TimeoutExpired=TimeoutExpired))
+    with pytest.raises(RuntimeError, match="读取批注选区页码超时"):
+        word_layout._run_word([], {}, source, output, True)
+    assert clock.stopped == 400

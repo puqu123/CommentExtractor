@@ -149,7 +149,7 @@ def test_reference_heading_and_searchable_paragraph_without_fabricated_page(tmp_
     assert "页码" not in result.issues[0].root.location
 
 
-def test_standard_word_uses_heading_and_quote_not_paragraph_number(tmp_path):
+def test_standard_word_uses_heading_and_quote_not_paragraph_number(tmp_path, monkeypatch):
     document = Document()
     document.add_heading("3 接口设计", level=1)
     p = document.add_paragraph()
@@ -157,12 +157,17 @@ def test_standard_word_uses_heading_and_quote_not_paragraph_number(tmp_path):
     document.add_comment(run, "请补充条件", "评审甲")
     path = tmp_path / "standard.docx"
     document.save(path)
+    def layout(source, include_comments):
+        assert include_comments
+        return [], None, [dict(scope=run.text, start_page=30, end_page=31)]
+
+    monkeypatch.setattr("commentextract.word_layout.read_layout", layout)
     result = extract_file(path)
     assert not result.error
     location = result.issues[0].root.location
     assert "3 接口设计" in location
     assert "搜索“接口响应时间不超过 2 秒”" in location
-    assert "第 2 段" not in location and "页" not in location
+    assert "第 2 段" not in location and location.endswith("（第 30–31 页）")
 
 
 def test_developer_ui_import_and_readonly_screenshot_viewer(tmp_path, monkeypatch):
@@ -206,7 +211,7 @@ def test_table_cell_and_figure_number_resolve_to_original_captions(tmp_path, mon
     result = extract_file(make_review(tmp_path / "review.docx"), developer=True, reference=reference)
     assert not result.error
     assert result.issues[0].root.location.splitlines() == [
-        "1、3.2 参数配置 > 表 3-1 接口参数",
+        "1、3.2 参数配置",
         "2、3.2 参数配置 > 图 3-2 系统架构",
     ]
     assert result.issues[1].root.location == "位置未确定（见截图）"

@@ -183,6 +183,9 @@ def export_result(result, output_dir, filename=None, content_mode="both", *, fie
         report.append(["统计说明", f"重复数按“{count_field}”列中的“重复”自动计算。" if count_field
                        else "重复数采用导出时已标记为重复的意见数量。"])
         report.append(["附件说明", "如有 TXT 或截图，请将 Excel 和同名附件目录一起移动。点击截图列的文字链接打开本地截图列表，再逐张查看原图。普通 .xlsx 不含双击放大宏。"])
+        if result.page_report:
+            report.append(["页码统计", ""])
+            set_text(report.cell(report.max_row, 2), result.page_report)
         for warning in dict.fromkeys(warnings):
             report.append(["提示", ""])
             set_text(report.cell(report.max_row, 2), warning)

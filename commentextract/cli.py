@@ -17,9 +17,12 @@ def main():
     parser.add_argument("--reviewer", default="", help="开发评审的评审人，默认留空")
     parser.add_argument("--no-ocr", action="store_true", help="保留截图但不执行离线 OCR")
     parser.add_argument("--ocr-backend", choices=["windows", "rapidocr"], help="离线截图识别引擎，默认优先使用已安装的增强包")
-    parser.add_argument("--word-pages", action="store_true", help="使用本机 Microsoft Word 读取普通批注或开发评审原手册的排版页码")
+    parser.add_argument("--word-pages", action=argparse.BooleanOptionalAction,
+                        help="使用本机 Microsoft Word 读取页码，普通批注默认开启")
     parser.add_argument("--content-mode", choices=["both", "text", "images"], default="both", help="导出匹配原文与截图 / 仅文字 / 仅截图；不影响评审意见正文")
     args = parser.parse_args()
+    if args.word_pages is None:
+        args.word_pages = not args.developer_word and not args.diagnostics_only
     if args.ocr_backend is None:
         from .ocr_addon import rapidocr_status
         args.ocr_backend = "rapidocr" if args.developer_word and not args.no_ocr and rapidocr_status()[0] else "windows"

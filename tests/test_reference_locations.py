@@ -4,6 +4,55 @@ from commentextract.extract import extract_file
 from .test_developer_word import picture
 
 
+def test_explicit_locations_beat_repeated_text_and_table_cells(tmp_path, monkeypatch):
+    manual = Document()
+    sections = ["6.5.2 FastCheck 支持范围", "6.6.2 查看校准校验历史结果",
+                "6.6.3 查看 FastCheck 历史结果", "7.12.3.1 查看诊断结果"]
+    for title in sections:
+        manual.add_heading(title, 3)
+    captions = ["表 7-27 PrbsDiagnosis 界面说明", "图 7-32 校准前诊断（示意）"]
+    manual.add_heading("7.13 诊断操作", 2)
+    for caption in captions:
+        manual.add_paragraph(caption)
+    manual.add_heading("第10章 板卡手动维护保养", 1)
+    noise = "配置诊断运行时间，默认是240s。"
+    manual.add_paragraph(noise)
+    shots = ["6.5.2FastCheck支持范围\n表6-16FastCheck支持范围", "6.6.2查看校准校验历史结果",
+             "6.6.3查看FastCheck历史结果", "7. 12. 3. 1 查看诊断结果\n表7-80输出内容介绍",
+             "表7-27PrbsDiagnosis界面说明", "图7-32校准前诊断\n（示意）", "表7-28 未知表格", "8.4.2 未知章节"]
+    locations = locate(tmp_path, monkeypatch, manual, [s + "\n" + noise for s in shots],
+                       [dict(text=t, page=i) for i, t in enumerate(sections + captions, 20)])
+    assert locations[:4] == [f"{title}（第 {i} 页）" for i, title in enumerate(sections, 20)]
+    assert locations[4:6] == [f"7.13 诊断操作 > {t}（第 {i} 页）" for i, t in enumerate(captions, 24)]
+    assert "表7-28" in locations[6] and "8.4.2" in locations[7]
+    assert all("第10章" not in loc for loc in locations)
+
+
+def test_single_location_omits_chapter_prefix(tmp_path, monkeypatch):
+    manual = Document()
+    manual.add_heading("第2章 关于本文档", 1)
+    manual.add_heading("产品版本", 2)
+    body = "本手册适用于以下产品版本。"
+    manual.add_paragraph(body)
+    assert locate(tmp_path, monkeypatch, manual, [body], [dict(text=body, page=3)]) == [
+        "关于本文档 > 产品版本（第 3 页）"]
+
+
+def test_compact_paths_keep_page_and_last_real_heading(tmp_path, monkeypatch):
+    manual = Document()
+    text = "创建资产前请核对应用系统名称。"
+    manual.add_heading("第5章 账号管理", 1)
+    manual.add_heading("配置资产", 2)
+    manual.add_heading("配置资产（手工创建）", 3)
+    for leaf in ["配置应用系统资产", "配置网络资产"]:
+        manual.add_heading(leaf, 4)
+        manual.add_heading("操作步骤", 5)
+        manual.add_paragraph(text)
+    assert locate(tmp_path, monkeypatch, manual, [text], [dict(text=text, page=p) for p in (30, 31)]) == [
+        "1、账号管理 > 配置资产 > 配置资产（手工创建） > 配置应用系统资产（第 30 页）\n"
+        "2、账号管理 > 配置资产 > 配置资产（手工创建） > 配置网络资产（第 31 页）"]
+
+
 def test_numbered_chapter_uses_opener_and_ignores_other_sections(tmp_path, monkeypatch):
     manual = Document()
     manual.add_heading("5 准备工作", 1)
@@ -18,7 +67,7 @@ def test_numbered_chapter_uses_opener_and_ignores_other_sections(tmp_path, monke
                        [f"6\n设备维护\n6.1 版本要求\n{body}\n详细介绍请参见\n7 手工操作", f"设备维护\n{body}\n6.1 版本要求"],
                        [dict(text="6 设备维护", page=15), dict(text="6.1 版本要求", page=16),
                         dict(text=body, page=17), dict(text=body, page=21)])
-    assert locations == ["第6章 设备维护（第 15 页）"] * 2
+    assert locations == ["设备维护（第 15 页）"] * 2
 
 
 def test_auto_numbering_and_split_heading_boxes(tmp_path, monkeypatch):
@@ -49,7 +98,7 @@ def test_auto_numbering_and_split_heading_boxes(tmp_path, monkeypatch):
                       ([[95, 31], [310, 74]], "设备维护", 1)])
     assert ocr.splitlines()[0] == "6 设备维护"
     assert locate(tmp_path, monkeypatch, doc, [ocr, "6.1 版本要求", "7 手动维护", "维护步骤"]) == [
-        "第6章 设备维护", "第6章 设备维护 > 版本要求", "第7章 手动维护", "第7章 手动维护 > 维护步骤"]
+        "设备维护", "6.1 版本要求", "手动维护", "手动维护 > 维护步骤"]
 
 
 def test_two_screenshots_share_chapter_and_only_export_source(tmp_path, monkeypatch):
@@ -73,7 +122,7 @@ def test_two_screenshots_share_chapter_and_only_export_source(tmp_path, monkeypa
 
     monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
     result = extract_file(make_review(tmp_path / "review.docx"), developer=True, reference=reference)
-    assert result.issues[0].root.location == "第6章 设备维护"
+    assert result.issues[0].root.location == "1、6.1 环境要求\n2、设备维护"
     wb = load_workbook(export_result(result, tmp_path / "out"))
     assert wb.active["D2"].value == body
     assert wb.active["D3"].value is None
@@ -115,11 +164,11 @@ def test_chapter_disambiguates_reused_text_but_keeps_other_screenshot(tmp_path, 
 
     monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
     result = extract_file(path, developer=True, reference=reference)
-    assert result.issues[0].root.location == "1、第5章 手动配置\n2、第6章 自动配置"
+    assert result.issues[0].root.location == "1、手动配置\n2、自动配置"
     review.paragraphs[-1].clear()
     review.save(path)
     result = extract_file(path, developer=True, reference=reference)
-    assert result.issues[0].root.location == "第6章 自动配置"
+    assert result.issues[0].root.location == "自动配置"
 
 
 def locate(tmp_path, monkeypatch, manual, screenshots, layout=None, *, ocr=True):

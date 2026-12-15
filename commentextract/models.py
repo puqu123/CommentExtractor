@@ -52,6 +52,7 @@ class Comment:
     context: str = ""
     screenshots: List[Screenshot] = field(default_factory=list)
     export_mode: str = "both"
+    anchor_order: Optional[int] = None
 
 
 @dataclass
@@ -68,7 +69,7 @@ class Issue:
 
     def values(self, filename: str = "") -> list:
         authors = list(dict.fromkeys(c.author or "未署名" for c in self.replies))
-        replies = "\n\n".join(f"{i}. {c.author or '未署名'}：{c.text}" for i, c in enumerate(self.replies, 1))
+        replies = "\n\n".join(c.text for c in self.replies)
         return [self.id, self.source.name if self.source else filename,
                 self.root.location, self.root.context, "\n".join(image.name for image in self.screenshots),
                 self.root.author, self.root.text, self.acceptance, "、".join(authors), replies]
@@ -82,6 +83,7 @@ class Extraction:
     error: str = ""
     sources: List[Path] = field(default_factory=list)
     diagnostics: dict = field(default_factory=dict)
+    page_report: str = ""
 
     @property
     def comment_count(self) -> int:
