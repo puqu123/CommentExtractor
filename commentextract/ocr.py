@@ -103,16 +103,23 @@ def recognize_images(images, warnings):
             process = subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        creationflags=subprocess.CREATE_NO_WINDOW, env=environment)
-            deadline = time.monotonic() + max(45, min(300, len(images) * 15))
+            deadline = time.monotonic() + 60
+            completed = 0
             while process.poll() is None:
                 if time.monotonic() > deadline:
                     process.kill()
                     process.communicate()
-                    raise subprocess.TimeoutExpired("Windows OCR", 300)
+                    raise subprocess.TimeoutExpired("Windows OCR", 60)
                 if output.exists():
                     try:
-                        count = len(json.loads(output.read_text(encoding="utf-8-sig")))
-                        stage(40 + int(45 * count / len(images)), f"识别截图 {count}/{len(images)}")
+                        partial = json.loads(output.read_text(encoding="utf-8-sig"))
+                        count = len(partial)
+                        if completed < count <= len(images):
+                            for i in range(completed, count):
+                                images[i].ocr_text = partial[i].get("text", "")
+                            completed = count
+                            deadline = time.monotonic() + 60
+                            stage(40 + int(45 * count / len(images)), f"识别截图 {count}/{len(images)}")
                     except (ValueError, OSError):
                         pass
                 time.sleep(0.1)

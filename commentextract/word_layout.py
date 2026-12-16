@@ -12,7 +12,7 @@ from collections import defaultdict
 import unicodedata
 
 
-def _page_paragraphs(pages):
+def _page_paragraphs(pages, *, complete=True):
     """Reassemble paragraphs split across Word pages, preserving table cells."""
     rows = []
     pending = []
@@ -32,7 +32,8 @@ def _page_paragraphs(pages):
                     start = page["page"]
                 end = page["page"]
                 pending.append(fragment)
-    finish()
+    if complete:
+        finish()
     return rows
 
 
@@ -108,6 +109,48 @@ def _run_word(command, environment, source, output, include_comments):
                 process.kill()
 
 
+class ManualLayout(list):
+    def __init__(self, pages, warning):
+        super().__init__(_page_paragraphs(pages, complete=not warning))
+        self.warning = warning
+
+
+def _manual_layout(command, environment, source, output):
+    """Resume from the first missing physical page of this private copy."""
+    from .progress import stage
+    pages = []
+    environment.update(CE_WORD_RESUME="1", CE_WORD_TOTAL="", CE_WORD_OFFSET="")
+    for attempt in range(2):
+        try:
+            _run_word(command, environment, source, output, False)
+            problem = "Word 未返回完整的分页结果。"
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            problem = str(exc)
+        while True:
+            path = output.parent / f"{output.name}.page.{len(pages)+1}"
+            if not path.exists():
+                break
+            try:
+                row = json.loads(path.read_text(encoding="utf-8-sig"))
+                if (not isinstance(row, dict) or not isinstance(row.get("body"), str)
+                        or not all(isinstance(row.get(k), int) for k in ("total", "page", "stop"))
+                        or row["total"] <= len(pages) or (pages and row["total"] != pages[0]["total"])):
+                    break
+            except (ValueError, OSError):
+                break
+            pages.append(row)
+            if len(pages) == row["total"]:
+                return ManualLayout(pages, "")
+        if not attempt:
+            stage(86, f"重试原手册分页，从第 {len(pages)+1} 页继续")
+            if pages:
+                environment.update(CE_WORD_RESUME=str(len(pages)+1), CE_WORD_TOTAL=str(pages[-1]["total"]),
+                                   CE_WORD_OFFSET=str(pages[-1]["stop"]))
+    if not pages:
+        raise RuntimeError(problem)
+    return ManualLayout(pages, f"原手册重试后已读取 {len(pages)}/{pages[0]['total']} 页。{problem} 已保留可确认的页码和路径。")
+
+
 def read_layout(source, convert=False, include_comments=False, copy_input=True, *, convert_only=False):
     script = Path(__file__).with_name("assets") / "word_layout.ps1"
     temporary = tempfile.TemporaryDirectory(prefix="CommentExtractor-word-")
@@ -128,10 +171,12 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
                    " -ConvertedFile $env:CE_WORD_CONVERT -IncludeComments:($env:CE_WORD_COMMENTS -eq '1')"
                    " -ConvertOnly:($env:CE_WORD_CONVERT_ONLY -eq '1')")
         shell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        args = [str(shell), "-NoProfile", "-NonInteractive", "-Command", command]
+        if not include_comments and not convert:
+            return _manual_layout(args, environment, input_path, result), None
         problem = ""
         try:
-            _run_word([str(shell), "-NoProfile", "-NonInteractive", "-Command", command],
-                      environment, input_path, result, include_comments)
+            _run_word(args, environment, input_path, result, include_comments)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             problem = str(exc) if isinstance(exc, RuntimeError) else "Microsoft Word 转换或页码读取未完成。无法执行排版脚本。"
             if not result.is_file() and (not include_comments or (convert and not converted.is_file())):
@@ -169,7 +214,9 @@ def reference_page_labels(source, records, warnings):
     stage(86, "通过 Microsoft Word 读取原手册页码")
     try:
         layout, _ = read_layout(source)
-    except (RuntimeError, OSError) as exc:
+        if getattr(layout, "warning", ""):
+            warnings.append(layout.warning)
+    except Exception as exc:
         warnings.append(f"原手册页码未获取：{exc} 已保留章节和题注。")
         return {}
 

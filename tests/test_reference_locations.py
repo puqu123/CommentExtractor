@@ -201,6 +201,28 @@ def locate(tmp_path, monkeypatch, manual, screenshots, layout=None, *, ocr=True)
     return [issue.root.location for issue in result.issues]
 
 
+def test_unrelated_and_broken_images_do_not_discard_other_locations(tmp_path, monkeypatch):
+    from commentextract import developer_word
+    doc = Document()
+    doc.add_heading("第2章 关于本文档", 1)
+    doc.add_heading("产品版本", 2)
+    body = "以下是当前产品的版本信息。"
+    doc.add_paragraph(body)
+    original = developer_word.match_review_image
+
+    def match(image, *args):
+        if image.ocr_text == "异常截图":
+            raise ValueError("bad image")
+        return original(image, *args)
+
+    monkeypatch.setattr(developer_word, "match_review_image", match)
+    shots = [body] * 108
+    shots[10:12] = ["其他软件的无关界面", "异常截图"]
+    locations = locate(tmp_path, monkeypatch, doc, shots, [dict(text=body, page=3)])
+    assert locations.count("关于本文档 > 产品版本（第 3 页）") == 106
+    assert locations[10:12] == ["位置未确定（见截图）"] * 2
+
+
 def test_actual_body_page_wins_over_heading_and_ocr_page(tmp_path, monkeypatch):
     doc = Document()
     body = "测量完成后请及时保存结果。"

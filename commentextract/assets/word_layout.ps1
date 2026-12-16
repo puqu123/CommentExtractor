@@ -64,8 +64,15 @@ try {
         # Read the main story in page-sized ranges, keeping Word's page labels.
         $count = [int]$document.ComputeStatistics(2)
         $end = $document.Content.End
-        $range = $document.GoTo(1, 1, 1)
-        for ($index = 1; $index -le $count; $index++) {
+        $first = 1
+        if (-not $IncludeComments -and $env:CE_WORD_RESUME) {
+            $first = [int]$env:CE_WORD_RESUME
+        }
+        $range = $document.GoTo(1, 1, $first)
+        if ($first -gt 1 -and ($count -ne [int]$env:CE_WORD_TOTAL -or $range.Start -ne [int]$env:CE_WORD_OFFSET)) {
+            throw 'Pagination changed during retry'
+        }
+        for ($index = $first; $index -le $count; $index++) {
             $next = if ($index -lt $count) { $document.GoTo(1, 1, ($index + 1)) } else { $null }
             $stop = if ($null -ne $next) { $next.Start } else { $end }
             $start = $range.Start
@@ -77,8 +84,17 @@ try {
                 $page = if ([int]$probe.Information(3) -eq $index) { [int]$probe.Information(1) } else { 0 }
             }
             if ($page -le 0) { $page = $index }
-            $pages.Add(@{page=$page; body=[string]$document.Range($start, $stop).Text})
-            if ($index % 10 -eq 0) { Set-LayoutStage 'PAGES' }
+            $row = @{page=$page; body=[string]$document.Range($start, $stop).Text}
+            if ($IncludeComments) {
+                $pages.Add($row)
+            } else {
+                $row.stop = $stop
+                $row.total = $count
+                $file = "$OutputFile.page.$index"
+                [IO.File]::WriteAllText("$file.tmp", (ConvertTo-Json -InputObject $row -Compress), $utf8)
+                [IO.File]::Move("$file.tmp", $file)
+            }
+            Set-LayoutStage 'PAGES'
             $range = $next
         }
     }

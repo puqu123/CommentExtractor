@@ -591,32 +591,36 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
         chapters = {}
         results = []
         for image in comment.screenshots:
-            lines = screenshot_lines(image.ocr_text)
-            clues = list(dict.fromkeys(section_clues(lines)))
-            # A chapter opener covers its own list of subsections.
-            opener = numbered_scope(lines, reference_records) if clues else None
-            if clues and not (opener and "." not in opener[2]):
-                for number, title in clues:
-                    record = section_record(number, title, reference_records)
-                    label = f"{number} {title}"
-                    if record:
-                        leaf = record[1].rsplit(" > ", 1)[-1]
-                        if SECTION.fullmatch(normalize_ocr_line(leaf)):
-                            label = leaf
-                        body, _ = reference_matches("\n".join(lines), [
-                            r for r in reference_records if r[1] == record[1]])
-                        results.append(([record], False, lines, body or [record], label))
-                    else:
-                        results.append(([], False, [label], [], label))
-                continue
-            figures = reference_figures.get(sha256(image.data).digest()) if reference_figures else None
-            if figures and not any(caption_key(line) for line in lines):
-                matches, approximate = unique_records(figures), False
-                contexts = matches
-            else:
-                matches, approximate, contexts = match_review_image(
-                    image, lines, reference_records, reference_captions, chapters)
-            results.append((matches, approximate, lines, contexts, ""))
+            try:
+                lines = screenshot_lines(image.ocr_text)
+                clues = list(dict.fromkeys(section_clues(lines)))
+                # A chapter opener covers its own list of subsections.
+                opener = numbered_scope(lines, reference_records) if clues else None
+                if clues and not (opener and "." not in opener[2]):
+                    for number, title in clues:
+                        record = section_record(number, title, reference_records)
+                        label = f"{number} {title}"
+                        if record:
+                            leaf = record[1].rsplit(" > ", 1)[-1]
+                            if SECTION.fullmatch(normalize_ocr_line(leaf)):
+                                label = leaf
+                            body, _ = reference_matches("\n".join(lines), [
+                                r for r in reference_records if r[1] == record[1]])
+                            results.append(([record], False, lines, body or [record], label))
+                        else:
+                            results.append(([], False, [label], [], label))
+                    continue
+                figures = reference_figures.get(sha256(image.data).digest()) if reference_figures else None
+                if figures and not any(caption_key(line) for line in lines):
+                    matches, approximate = unique_records(figures), False
+                    contexts = matches
+                else:
+                    matches, approximate, contexts = match_review_image(
+                        image, lines, reference_records, reference_captions, chapters)
+                results.append((matches, approximate, lines, contexts, ""))
+            except Exception as exc:
+                warnings.append(f"截图 {image.name} 定位失败（{type(exc).__name__}），其余截图继续匹配。")
+                results.append(([], False, [], [], ""))
         # Resolve every image first so a chapter opener can also cover a
         # preceding detail screenshot. Keep distinct figures and tables.
         for matches, approximate, lines, contexts, section in results:
@@ -632,7 +636,11 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
             matched_contexts.extend(r[0] for r in contexts)
             if reference_pages and matches and page_labels is None:
                 from .word_layout import reference_page_labels
-                page_labels = reference_page_labels(reference, reference_records, warnings)
+                try:
+                    page_labels = reference_page_labels(reference, reference_records, warnings)
+                except Exception as exc:
+                    warnings.append(f"页码关联失败（{type(exc).__name__}），保留原手册路径。")
+                    page_labels = {}
             image_locations = defaultdict(list)
             for record in matches:
                 paragraph, title, _ = record
