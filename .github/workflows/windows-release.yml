@@ -2,36 +2,26 @@ name: Windows release
 on: workflow_dispatch
 permissions:
   contents: write
+  actions: read
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
-    runs-on: windows-2022
-    timeout-minutes: 40
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.9'
-          architecture: x64
-      - name: Install locked dependencies
-        run: |
-          python -m venv .venv
-          .venv/Scripts/python -m pip install -r requirements-lock.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .venv/Scripts/python -m pip install --no-deps -e .
-      - name: Build portable Windows ZIP
-        run: ./scripts/build_windows.ps1 -SkipInstall
-      - uses: actions/upload-artifact@v4
+          ref: a711efa1e38c4eb26c269efb320c5e2d763a9185
+      - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 49680742400
           name: CommentExtractor-win64
-          path: dist/*-win64.zip
-          if-no-files-found: error
-      - name: Publish packaged version
+          path: dist
+      - name: Publish the matching source and Windows ZIP
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $json = .venv/Scripts/python scripts/prepare_release.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $assets = $json | ConvertFrom-Json
-          $tag = "v" + $assets.version
-          gh release create $tag $assets.binary $assets.source $assets.checksums --target $env:GITHUB_SHA --title "CommentExtractor $tag" --notes-file $assets.notes
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(gh api repos/puqu123/CommentExtractor/actions/runs/49680742400 --jq .head_sha)"
+          unzip -tq dist/CommentExtractor-v0.2.34-win64.zip
+          python scripts/prepare_release.py
+          gh release create v0.2.34 dist/CommentExtractor-v0.2.34-*.zip dist/SHA256SUMS.txt --target "$sha" --title "CommentExtractor v0.2.34" --notes-file dist/release-v0.2.34.md
