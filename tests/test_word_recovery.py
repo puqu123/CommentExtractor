@@ -12,6 +12,48 @@ from commentextract.models import Comment
 from .samples import make_word
 
 
+def test_manual_resume_does_not_repeat_pages(tmp_path, monkeypatch):
+    manual = tmp_path / "manual.docx"
+    Document().save(manual)
+    starts = []
+
+    def read(command, env, path, output, include_comments):
+        first = int(env["CE_WORD_RESUME"])
+        starts.append(first)
+        if first == 2:
+            assert env["CE_WORD_OFFSET"] == "50" and env["CE_WORD_TOTAL"] == "2"
+        row = dict(page=first + 9, total=2, stop=first * 50,
+                   body="首段\r跨页" if first == 1 else "说明\r末段\r")
+        output.with_suffix(f".json.page.{first}").write_text(json.dumps(row), encoding="utf8")
+        if first == 1:
+            raise RuntimeError("分页超时")
+
+    monkeypatch.setattr(word_layout, "_run_word", read)
+    rows, _ = word_layout.read_layout(manual)
+    assert starts == [1, 2]
+    assert rows == [dict(text="首段", page=10, end_page=10), dict(text="跨页说明", page=10, end_page=11),
+                    dict(text="末段", page=11, end_page=11)]
+
+
+def test_failed_retry_keeps_finished_pages_and_ignores_torn_paragraph(tmp_path, monkeypatch):
+    manual = tmp_path / "manual.docx"
+    Document().save(manual)
+    starts = []
+
+    def read(command, env, path, output, include_comments):
+        starts.append(env["CE_WORD_RESUME"])
+        row = dict(page=5, total=3, stop=40, body="已完成\r未完成")
+        output.with_suffix(".json.page.1").write_text(json.dumps(row), encoding="utf8")
+        output.with_suffix(".json.page.2.tmp").write_bytes(b'{"body":')
+        raise RuntimeError("分页超时")
+
+    monkeypatch.setattr(word_layout, "_run_word", read)
+    records = [("已完成", "位置一", None), ("未完成", "位置二", None)]
+    warnings = []
+    assert word_layout.reference_page_labels(manual, records, warnings) == {id(records[0]): "（第 5 页）"}
+    assert starts == ["1", "2"] and "1/3" in warnings[0]
+
+
 def test_timeout_keeps_completed_rows_and_all_comments(tmp_path, monkeypatch):
     source = tmp_path / "sample.docx"
     doc = Document()
