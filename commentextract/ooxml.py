@@ -24,7 +24,6 @@ SUPPORTED_MC_NAMESPACES = {
     "http://purl.oclc.org/ooxml/drawingml/main",
     "http://schemas.microsoft.com/office/word/2010/wordml",
     "http://schemas.microsoft.com/office/word/2012/wordml",
-    "http://schemas.microsoft.com/office/powerpoint/2012/main",
     "http://schemas.microsoft.com/office/powerpoint/2018/8/main",
     "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments",
     "urn:schemas-microsoft-com:vml",

@@ -111,7 +111,8 @@ def _run_word(command, environment, source, output, include_comments):
 
 
 def read_layout(source, convert=False, include_comments=False, copy_input=True, *, convert_only=False):
-    script = Path(__file__).with_name("assets") / "word_layout.ps1"
+    script_name = "standard_word.ps1" if include_comments else "word_layout.ps1"
+    script = Path(__file__).with_name("assets") / script_name
     temporary = tempfile.TemporaryDirectory(prefix="CommentExtractor-word-")
     folder = Path(temporary.name)
     try:

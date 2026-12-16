@@ -30,7 +30,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $json = .venv/Scripts/python scripts/prepare_release.py
+          git worktree add --detach "$env:RUNNER_TEMP/source" $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = (Resolve-Path .venv/Scripts/python.exe).Path
+          $zip = (Resolve-Path dist/*-win64.zip).Path
+          Set-Location "$env:RUNNER_TEMP/source"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item $zip dist/
+          & $python -m zipfile -t $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $json = & $python scripts/prepare_release.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $assets = $json | ConvertFrom-Json
           $tag = "v" + $assets.version
