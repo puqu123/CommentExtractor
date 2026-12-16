@@ -215,3 +215,60 @@ def test_table_cell_and_figure_number_resolve_to_original_captions(tmp_path, mon
         "2、3.2 参数配置 > 图 3-2 系统架构",
     ]
     assert result.issues[1].root.location == "位置未确定（见截图）"
+
+
+def test_108_reviews_survive_bad_match_and_page_failure(tmp_path, monkeypatch):
+    from commentextract import developer_word
+    review = Document()
+    for n in range(1, 109):
+        review.add_paragraph(f"{n}、请复核内容")
+        review.add_picture(picture())
+    review.save(tmp_path / "review.docx")
+    manual = Document()
+    body = "设备自检结束后应自动显示完整的诊断记录。"
+    manual.add_paragraph(body)
+    manual.save(tmp_path / "manual.docx")
+
+    def recognize(images, warnings):
+        images[0].ocr_text = images[-1].ocr_text = body
+        images[53].ocr_text = "异常图"
+        images[54].ocr_text = "无关资料"
+
+    original = developer_word.match_review_image
+
+    def match(image, *args):
+        if image.ocr_text == "异常图":
+            raise ValueError
+        return original(image, *args)
+
+    def broken_pages(*args):
+        raise ValueError
+
+    monkeypatch.setattr("commentextract.ocr.recognize_images", recognize)
+    monkeypatch.setattr("commentextract.word_layout.reference_page_labels", broken_pages)
+    monkeypatch.setattr(developer_word, "match_review_image", match)
+    result = extract_file(tmp_path / "review.docx", developer=True,
+                          reference=tmp_path / "manual.docx", reference_pages=True)
+    assert not result.error
+    assert len(result.issues) == 108
+    assert all(i.root.screenshots for i in result.issues)
+    assert result.issues[0].root.context == result.issues[-1].root.context == body
+    assert not result.issues[53].root.context and not result.issues[54].root.context
+    assert any("定位失败" in note for note in result.warnings)
+    assert any("未匹配 106 条" in note for note in result.warnings)
+
+
+def test_windows_ocr_timeout_keeps_finished_and_resumes(tmp_path, monkeypatch):
+    from commentextract import ocr
+    from commentextract.models import Screenshot
+    from unittest.mock import Mock
+    images = [Screenshot(str(i), b"") for i in range(3)]
+    output = tmp_path / "results.json"
+    output.write_text('[{"text":"first"}]', encoding="utf-8")
+    notes = []
+    monkeypatch.setattr(ocr, "IMAGE_TIMEOUT", 0)
+    offset = ocr._read_windows_results(Mock(poll=lambda: None), output, images, 0, notes)
+    assert offset == 2 and "超时" in notes[0]
+    output.write_text('[{"text":"last"}]', encoding="utf-8")
+    ocr._read_windows_results(Mock(poll=lambda: 0), output, images, offset, notes)
+    assert [image.ocr_text for image in images] == ["first", "", "last"]

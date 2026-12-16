@@ -70,7 +70,9 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build_windows.ps1') -SkipInstall
 }
 $bundle = Join-Path $projectRoot "dist\$tag\CommentExtractor\CommentExtractor.exe"
-Invoke-Checked $taskPython @('scripts\smoke_bundle.py', $bundle)
+# The main-only build has no addon manifest. smoke_split_bundle runs
+# the full enhanced checks after installing the verified published addon.
+Invoke-Checked $taskPython @('scripts\smoke_bundle.py', $bundle, '--without-enhanced')
 $legacyMain = Join-Path $projectRoot 'dist\CommentExtractor-v0.2.11-win64.zip'
 $legacyAddon = $reusedAddon
 $smokeArguments = @('scripts\smoke_split_bundle.py', '--ocr-addon', $reusedAddon)

@@ -585,7 +585,11 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
             (recognize_images_rapid if ocr_backend == "rapidocr" else recognize_images)(images, warnings)
         except Exception as exc:
             warnings.append(f"截图识别失败：{type(exc).__name__}：{exc}；意见和原图仍保留。")
-    for comment in comments:
+    from .progress import stage
+    located = 0
+    for number_in_file, comment in enumerate(comments, 1):
+        stage(86 if page_labels is not None else 80 + 5 * number_in_file // len(comments),
+              f"定位意见 {number_in_file}/{len(comments)}")
         matched_contexts = []
         locations = {}
         chapters = {}
@@ -619,8 +623,10 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                         image, lines, reference_records, reference_captions, chapters)
                 results.append((matches, approximate, lines, contexts, ""))
             except Exception as exc:
-                warnings.append(f"截图 {image.name} 定位失败（{type(exc).__name__}），其余截图继续匹配。")
+                warnings.append(f"{image.name} 定位失败（{type(exc).__name__}），已保留意见和原图。")
                 results.append(([], False, [], [], ""))
+        if any(item[0] for item in results):
+            located += 1
         # Resolve every image first so a chapter opener can also cover a
         # preceding detail screenshot. Keep distinct figures and tables.
         for matches, approximate, lines, contexts, section in results:
@@ -639,8 +645,8 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
                 try:
                     page_labels = reference_page_labels(reference, reference_records, warnings)
                 except Exception as exc:
-                    warnings.append(f"页码关联失败（{type(exc).__name__}），保留原手册路径。")
                     page_labels = {}
+                    warnings.append(f"页码读取失败（{type(exc).__name__}），保留已匹配的原文。")
             image_locations = defaultdict(list)
             for record in matches:
                 paragraph, title, _ = record
@@ -673,6 +679,14 @@ def read_developer_word(path, warnings, reviewer="", reference=None, ocr=True, o
             lines = [f"{index}、{line}" for index, line in enumerate(lines, 1)]
         comment.location = "\n".join(lines) or "位置未确定"
         comment.context = "\n".join(dict.fromkeys(matched_contexts))
+    if images:
+        summary = f"共 {len(comments)} 条意见"
+        if reference:
+            summary += f"，匹配原手册 {located} 条，未匹配 {len(comments)-located} 条"
+        if ocr:
+            missing = sum(not image.ocr_text.strip() for image in images)
+            summary += f"，共 {len(images)} 张截图，其中 {missing} 张未获取正文文字"
+        warnings.append(summary + "。")
     warnings.append("开发评审按顶层编号归组，文字和截图均保留；未自动区分正文中的回复，请核对分条及位置。")
     if not reviewer:
         warnings.append("开发评审未指定评审人，姓名留空；不使用文档作者或最后修改人推断评审人。")

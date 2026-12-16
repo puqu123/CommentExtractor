@@ -274,7 +274,7 @@ def build_ui(window, acceptance_delegate):
     window.table.setSelectionMode(QAbstractItemView.SingleSelection)
     window.table.setWordWrap(True)
     window.table.setFrameShape(QFrame.NoFrame)
-    window.table.setMinimumHeight(280)
+    window.table.setMinimumHeight(315)
     window.table.verticalHeader().setVisible(True)
     window.table.verticalHeader().setSectionResizeMode(QHeaderView.Interactive)
     window.table.verticalHeader().setMinimumSectionSize(40)
