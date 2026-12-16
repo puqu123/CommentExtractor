@@ -74,7 +74,8 @@ if __name__ == "__main__":
                            check=True, timeout=120, env=offline_environment, cwd=temporary)
             workbook = load_workbook(next(rapid_outputs.glob("*.xlsx")))
             sheet = workbook["评审汇总"]
-            assert sheet["C2"].value == "3.2 接口设计"
+            assert sheet["C2"].value == "3.2 接口设计", (
+                sheet["C2"].value, [row[1].value for row in workbook["提取报告"].iter_rows(min_row=2)])
             assert "接口设计" in sheet["C3"].value
             assert sheet["C4"].value == "4.1 数据统计 > 图 4-1 样本数量统计"
             assert "接口响应时间" in sheet["D2"].value
