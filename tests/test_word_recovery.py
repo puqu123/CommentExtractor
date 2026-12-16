@@ -91,3 +91,24 @@ def test_only_stalled_word_times_out(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="读取批注选区页码超时"):
         word_layout._run_word([], {}, source, output, True)
     assert clock.stopped == 400
+
+
+def test_page_failure_does_not_exclude_readable_file_from_export(tmp_path, monkeypatch):
+    source = make_word(tmp_path / "review.docx")
+    baseline = extract_file(source, word_pages=False)
+
+    def broken_page(*args):
+        raise ValueError("invalid page")
+
+    monkeypatch.setattr(word_layout, "read_layout", lambda *a, **kw: ([], None, []))
+    monkeypatch.setattr(word_layout, "add_pages", broken_page)
+    result = extract_file(source, word_pages=True)
+    assert not result.error
+    assert result.issues[0].root.location == baseline.issues[0].root.location
+    assert "0/1" in result.page_report
+    workbook = load_workbook(export_result(result, tmp_path / "out"))
+    try:
+        assert workbook.active["G2"].value == baseline.issues[0].root.text
+        assert baseline.issues[0].replies[0].text in workbook.active["J2"].value
+    finally:
+        workbook.close()

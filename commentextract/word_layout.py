@@ -11,6 +11,8 @@ import re
 from collections import defaultdict
 import unicodedata
 
+from .file_access import retry_access
+
 
 def _page_paragraphs(pages):
     """Reassemble paragraphs split across Word pages, preserving table cells."""
@@ -59,9 +61,9 @@ class SavedRows(list):
 
 def _layout_budget(source):
     # Uncompressed XML is a better estimate of pagination work than embedded images.
-    size = source.stat().st_size
+    size = retry_access(source.stat).st_size
     try:
-        with ZipFile(source) as doc:
+        with retry_access(ZipFile, source) as doc:
             size = sum(part.file_size for part in doc.infolist()
                        if part.filename in {"word/document.xml", "word/comments.xml"})
     except BadZipFile:
@@ -116,7 +118,7 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
         copy = folder / ("input" + Path(source).suffix)
         input_path = copy if copy_input else Path(source).resolve()
         if copy_input:
-            shutil.copyfile(source, copy)
+            retry_access(shutil.copyfile, source, copy)
         result = folder / "layout.json"
         converted = folder / "converted.docx"
         environment = os.environ.copy()
@@ -148,11 +150,11 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             problem = problem or "Microsoft Word 未返回有效的页码结果。"
             if include_comments and (not convert or converted.is_file()):
-                return [], converted.read_bytes() if convert else None, SavedRows(folder / "layout.json.rows", problem)
+                return [], retry_access(converted.read_bytes) if convert else None, SavedRows(folder / "layout.json.rows", problem)
             if convert and converted.is_file():
-                return [], converted.read_bytes()
+                return [], retry_access(converted.read_bytes)
             raise RuntimeError(problem) from exc
-        result = (paragraphs, converted.read_bytes() if convert else None)
+        result = (paragraphs, retry_access(converted.read_bytes) if convert else None)
         return result + (comments if isinstance(comments, list) else [],) if include_comments else result
     finally:
         # After a timeout Word may briefly retain a lock on its input copy.

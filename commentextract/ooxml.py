@@ -5,6 +5,8 @@ import posixpath
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
+
+from .file_access import retry_access
 from urllib.parse import unquote
 
 from defusedxml import ElementTree as ET
@@ -118,7 +120,7 @@ def text(node) -> str:
 
 class Package:
     def __init__(self, path: Path, warnings=None):
-        self.zip = ZipFile(path)
+        self.zip = retry_access(ZipFile, path)
         self.warnings = warnings
         self.names = set(self.zip.namelist())
         note_package(self, path)
