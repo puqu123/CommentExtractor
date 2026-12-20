@@ -3,15 +3,19 @@ $ErrorActionPreference = 'Stop'
 $word = $null
 $document = $null
 $stage = 'START'
+function Set-LayoutStage([string]$Name) {
+    $script:stage = $Name
+    [IO.File]::WriteAllText("$OutputFile.stage", $Name)
+}
 try {
-    $stage = 'WORD_START'
+    Set-LayoutStage 'WORD_START'
     $word = New-Object -ComObject Word.Application
     $word.Visible = $false
     $word.DisplayAlerts = 0
     $word.AutomationSecurity = 3
-    $stage = 'OPEN'
+    Set-LayoutStage 'OPEN'
     $document = $word.Documents.Open($InputFile, $false, $true, $false, '__no_password_prompt__')
-    $stage = 'CONVERT'
+    Set-LayoutStage 'CONVERT'
     if ($ConvertedFile) {
         $document.SaveAs2($ConvertedFile, 16)
         if ($ConvertOnly) {
@@ -19,7 +23,7 @@ try {
             return
         }
     }
-    $stage = 'LAYOUT'
+    Set-LayoutStage 'LAYOUT'
     $document.Repaginate()
     if (-not $IncludeComments -and -not $ConvertedFile) {
         # Reading every Paragraph.Range over COM times out on long manuals.
@@ -70,6 +74,7 @@ try {
     }
     $commentRows = [Collections.Generic.List[object]]::new()
     if ($IncludeComments) {
+        Set-LayoutStage 'COMMENTS'
         foreach ($comment in $document.Comments) {
             try {
                 $scope = $comment.Scope
@@ -85,6 +90,7 @@ try {
                 if ($startPage -le 0) { $startPage = [int]$startRange.Information(3) }
                 if ($endPage -le 0) { $endPage = [int]$endRange.Information(3) }
                 $commentRows.Add(@{
+                    start=$scopeStart
                     author=[string]$comment.Author
                     text=[string]$comment.Range.Text
                     scope=[string]$scope.Text
@@ -100,6 +106,7 @@ try {
     $payload = @{paragraphs=$paragraphs.ToArray(); comments=$commentRows.ToArray()}
     [IO.File]::WriteAllText($OutputFile, (ConvertTo-Json -InputObject $payload -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
 } catch {
+    [IO.File]::WriteAllText("$OutputFile.stage", "$stage|" + $_.Exception.GetBaseException().HResult.ToString('X8'))
     [Console]::Error.WriteLine('CE_WORD_STAGE=' + $stage)
     exit 1
 } finally {

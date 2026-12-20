@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 import unicodedata
 
-from .file_access import retry_access
+from .file_access import open_source, retry_access
 
 
 def _page_paragraphs(pages, *, complete=True):
@@ -62,11 +62,16 @@ class SavedRows(list):
 
 def _layout_budget(source):
     # Uncompressed XML is a better estimate of pagination work than embedded images.
-    size = retry_access(source.stat).st_size
     try:
-        with retry_access(ZipFile, source) as doc:
+        size = source.stat().st_size
+        if source.suffix.lower() == ".doc":
+            return min(600, 150 + size // 32768)
+        with open_source(source) as stream, ZipFile(stream) as doc:
             size = sum(part.file_size for part in doc.infolist()
                        if part.filename in {"word/document.xml", "word/comments.xml"})
+    except OSError:
+        # Optional timeout estimation must not block Word from opening the copy.
+        return 150
     except BadZipFile:
         pass  # Binary .doc
     return min(600, 150 + size // 32768)
@@ -88,14 +93,15 @@ def _run_word(command, environment, source, output, include_comments):
                 except subprocess.TimeoutExpired:
                     code = None
                 try:
-                    phase = marker.read_text(encoding="utf8").strip()
+                    phase, _, hresult = marker.read_text(encoding="utf-8-sig").strip().partition("|")
                 except OSError:
-                    phase = ""
+                    phase = hresult = ""
                 label = STAGES.get(phase, "运行 Word")
                 if code == 0:
                     return
                 if code is not None:
-                    raise RuntimeError(f"Microsoft Word 转换或页码读取未完成。{label}失败。")
+                    detail = f"（HRESULT 0x{hresult}）" if re.fullmatch("[0-9A-F]{8}", hresult) else ""
+                    raise RuntimeError(f"Microsoft Word 转换或页码读取未完成。{label}失败{detail}。")
                 current = (phase, marker.stat().st_mtime_ns if marker.exists() else 0,
                            rows.stat().st_size if rows.exists() else 0)
                 if current != previous:
@@ -153,8 +159,19 @@ def _manual_layout(command, environment, source, output):
     return ManualLayout(pages, f"原手册重试后已读取 {len(pages)}/{pages[0]['total']} 页。{problem} 已保留可确认的页码和路径。")
 
 
+def _copy_input(source, target):
+    with open_source(source) as stream, target.open("wb") as output:
+        shutil.copyfileobj(stream, output)
+
+
+def _converted_bytes(path):
+    with open_source(path) as stream:
+        return stream.read()
+
+
 def read_layout(source, convert=False, include_comments=False, copy_input=True, *, convert_only=False):
-    script_name = "standard_word.ps1" if include_comments else "word_layout.ps1"
+    # Keep the legacy Word reader for the read-only .doc compatibility retry.
+    script_name = "standard_word.ps1" if convert and include_comments and not copy_input else "word_layout.ps1"
     script = Path(__file__).with_name("assets") / script_name
     temporary = tempfile.TemporaryDirectory(prefix="CommentExtractor-word-")
     folder = Path(temporary.name)
@@ -162,7 +179,7 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
         copy = folder / ("input" + Path(source).suffix)
         input_path = copy if copy_input else Path(source).resolve()
         if copy_input:
-            retry_access(shutil.copyfile, source, copy)
+            retry_access(_copy_input, source, copy)
         result = folder / "layout.json"
         converted = folder / "converted.docx"
         environment = os.environ.copy()
@@ -196,11 +213,11 @@ def read_layout(source, convert=False, include_comments=False, copy_input=True, 
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             problem = problem or "Microsoft Word 未返回有效的页码结果。"
             if include_comments and (not convert or converted.is_file()):
-                return [], retry_access(converted.read_bytes) if convert else None, SavedRows(folder / "layout.json.rows", problem)
+                return [], retry_access(_converted_bytes, converted) if convert else None, SavedRows(folder / "layout.json.rows", problem)
             if convert and converted.is_file():
-                return [], retry_access(converted.read_bytes)
+                return [], retry_access(_converted_bytes, converted)
             raise RuntimeError(problem) from exc
-        result = (paragraphs, retry_access(converted.read_bytes) if convert else None)
+        result = (paragraphs, retry_access(_converted_bytes, converted) if convert else None)
         return result + (comments if isinstance(comments, list) else [],) if include_comments else result
     finally:
         # After a timeout Word may briefly retain a lock on its input copy.

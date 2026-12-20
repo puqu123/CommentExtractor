@@ -31,7 +31,7 @@ MESSAGES = {
     "CE-I201": "PPT 对象原文与截图未支持", "CE-I202": "开发评审按编号归组",
     "CE-I203": "存在首条编号前的说明", "CE-I204": "已执行离线 OCR，候选位置需核对",
 }
-APP_FILES = {name + ".py" for name in ("app", "extract", "word", "word_locations", "excel", "powerpoint",
+APP_FILES = {name + ".py" for name in ("app", "extract", "file_access", "word", "word_locations", "excel", "powerpoint",
              "ooxml", "models", "export", "merge", "inputs", "developer_word", "ocr", "support", "cli",
              "developer_dialog", "ui", "diagnostics", "word_layout", "progress", "ocr_addon", "model_api", "model_settings", "model_dialog", "__init__")}
 KINDS = {"word_comments", "word_reply_links", "excel_comments", "excel_threads", "ppt_comments",
@@ -67,7 +67,14 @@ def exception_details(exc):
         filename = Path(frame.filename).name
         if filename in APP_FILES and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,60}", frame.name):
             sites.append(f"{filename}:{frame.lineno}/{frame.name}")
-    return {"code": code, "type": name if name in SAFE_TYPES else "OtherException", "sites": sites[-4:]}
+    detail = {"code": code, "type": name if name in SAFE_TYPES else "OtherException", "sites": sites[-4:]}
+    if code == "CE-E102" and getattr(exc, "winerror", None) in (5, 32, 33):
+        detail["winerror"] = exc.winerror
+    if code == "CE-E208":
+        match = re.search(r"HRESULT (0x[0-9A-F]{8})", str(exc))
+        if match:
+            detail["hresult"] = match[1]
+    return detail
 
 
 def warning_codes(warnings):
@@ -201,6 +208,10 @@ def _error_lines(error):
     code = code if code in ERRORS else "CE-E900"
     name = error.get("type")
     lines = [f"  {code}：{ERRORS[code]}；异常类型：{name if name in SAFE_TYPES else 'OtherException'}"]
+    if error.get("winerror") in (5, 32, 33):
+        lines.append(f"  Windows 错误码：{error['winerror']}")
+    if re.fullmatch("0x[0-9A-F]{8}", str(error.get("hresult", ""))):
+        lines.append(f"  Word HRESULT：{error['hresult']}")
     for site in error.get("sites", []):
         if isinstance(site, str) and re.fullmatch(r"[a-z_]+\.py:[0-9]+/[A-Za-z_][A-Za-z_0-9]{0,60}", site) and site.split(":")[0] in APP_FILES:
             lines.append("  代码位置：" + site)

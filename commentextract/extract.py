@@ -21,6 +21,7 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
         stage(5, "打开文件")
         suffix = source.suffix.lower()
         read_path = source
+        converted = None
         layout = []
         word_comments = []
         if suffix == ".doc":
@@ -39,10 +40,11 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
             layout, converted = conversion[:2]
             if not developer:
                 word_comments = conversion[2]
-            folder = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="CommentExtractor-doc-")))
-            read_path = folder / "converted.docx"
-            retry_access(read_path.write_bytes, converted)
-            diagnostic.source = absolute_path(read_path)  # The converted package is still the source, not a reference manual.
+            if developer:
+                folder = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="CommentExtractor-doc-")))
+                read_path = folder / "converted.docx"
+                retry_access(read_path.write_bytes, converted)
+                diagnostic.source = absolute_path(read_path)
             suffix = ".docx"
         if suffix not in SUPPORTED:
             raise ValueError("支持 .doc、.docx、.xlsx、.pptx；.doc 依赖 Microsoft Word，.xls/.ppt 请先另存为新格式。PDF 已移出需求范围。")
@@ -67,7 +69,12 @@ def extract_file(path, *, developer=False, reviewer="", reference=None, ocr=True
                                                ai, reference_pages=reference_pages)
             else:
                 from .word import read_word
-                comments = read_word(read_path, result.warnings)
+                if converted is None:
+                    comments = read_word(read_path, result.warnings)
+                else:
+                    # The conversion already returned a complete package. Do not
+                    # require a second writable temp directory to parse it.
+                    comments = read_word(source, result.warnings, data=converted)
         elif suffix == ".xlsx":
             from .excel import read_excel
             comments = read_excel(source, result.warnings)

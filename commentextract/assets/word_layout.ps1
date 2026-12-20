@@ -102,6 +102,7 @@ try {
     [IO.File]::WriteAllText($OutputFile, (ConvertTo-Json -InputObject $payload -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
     Set-LayoutStage 'CLOSE'
 } catch {
+    [IO.File]::WriteAllText("$OutputFile.stage", "$stage|" + $_.Exception.GetBaseException().HResult.ToString('X8'))
     [Console]::Error.WriteLine('CE_WORD_STAGE=' + $stage)
     exit 1
 } finally {

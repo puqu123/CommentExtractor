@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
-from .file_access import retry_access
+from .file_access import open_source, retry_access
 from urllib.parse import unquote
 
 from defusedxml import ElementTree as ET
@@ -24,6 +24,7 @@ SUPPORTED_MC_NAMESPACES = {
     "http://purl.oclc.org/ooxml/drawingml/main",
     "http://schemas.microsoft.com/office/word/2010/wordml",
     "http://schemas.microsoft.com/office/word/2012/wordml",
+    "http://schemas.microsoft.com/office/powerpoint/2012/main",
     "http://schemas.microsoft.com/office/powerpoint/2018/8/main",
     "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments",
     "urn:schemas-microsoft-com:vml",
@@ -118,21 +119,32 @@ def text(node) -> str:
 
 
 class Package:
-    def __init__(self, path: Path, warnings=None):
-        self.zip = retry_access(ZipFile, path)
+    def __init__(self, path: Path, warnings=None, *, data=None):
+        self.stream = BytesIO(data) if data is not None else retry_access(open_source, path)
+        try:
+            self.zip = retry_access(ZipFile, self.stream)
+        except Exception:
+            self.stream.close()
+            raise
         self.warnings = warnings
         self.names = set(self.zip.namelist())
         note_package(self, path)
         # A corrupt/hostile package must not exhaust memory before displaying an error.
         if any(i.file_size > 128 * 1024 * 1024 for i in self.zip.infolist()):
-            self.zip.close()
+            self.close()
             raise ValueError("文件包含超过 128 MB 的单个部件，当前版本不支持。")
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
-        self.zip.close()
+        self.close()
+
+    def close(self):
+        try:
+            self.zip.close()
+        finally:
+            self.stream.close()
 
     def xml(self, part: str):
         try:
